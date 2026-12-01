@@ -100,39 +100,47 @@ Description:
 
     2.4. Indonesia
 
-    The historical data of Indonesia and its grid nodes (IDN_SUM,
-    IDN_BTM, IDN_JAW, IDN_KAL, IDN_SUL, IDN_NUS, IDN_MAL, IDN_PAP) is
-    currently available for 2017 - 2025 only (other years will be added
-    later). The annual energy consumption of each node (GWh) is read from
-    the "Grid_Node_Energy_GWh" tab of
-    Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx (Statistik PLN,
-    see electricity_demand_data_sources/esdm.py) and divided by the
-    historical population of the node (retrievals.population: World
-    Bank total x BPS shares). The national demand is the sum of the
-    nodes, divided by the World Bank population, so the demand of the
-    nodes adds up to the national demand.
+    The demand of Indonesia and its grid nodes (IDN_SUM, IDN_BTM,
+    IDN_JAW, IDN_KAL, IDN_SUL, IDN_NUS, IDN_MAL, IDN_PAP) is an
+    electricity production (losses included), not a consumption, so that
+    its annual total is the annual energy of the hourly profiles of
+    electricity_demand_data_sources/esdm.py and of the RUPTL projection.
+
+    The historical data is currently available for 2017 - 2025 only
+    (other years will be added later). The annual production of each
+    node (GWh, get_esdm_node_production) is:
+    - 2017 - 2024: the on-grid generation of Indonesia (HEESI 2025,
+      esdm.NATIONAL_TARGETS) split into the nodes by their shares in the
+      PLN net production of the nodes (block A of the
+      "Grid_Node_Netto_GWh" tab of
+      Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx), as in step 5
+      of esdm;
+    - 2025 (esdm.RUPTL_TARGET_YEARS): the RUPTL production of the nodes,
+      the targets of the 2025 profiles of esdm (esdm.
+      get_ruptl_node_targets, including PT PLN Batam in IDN_BTM).
+    The production of each node is divided by the historical population
+    of the node (retrievals.population: World Bank total x BPS shares).
+    The national production is the sum of the nodes (343.9 TWh in 2024,
+    353.6 TWh in 2025), divided by the World Bank population, so the
+    demand of the nodes adds up to the national demand.
 
     For the future (all IAMC scenarios), Indonesia and its nodes follow
     the RUPTL 2025-2034 of PLN (socio_economic_data_sources/pln_ruptl.py,
-    "Sales (GWh)" table of the sheet "By_grid_node" of
-    RUPTL_2025-2034_Provincial_Demand_1_2.xlsx):
-    - 2026 - 2034: the national demand is the RUPTL sales of Indonesia
-      (sum of the grid nodes), and the demand of a node is the RUPTL
-      sales of the node. The RUPTL sales only cover PLN assets, which is
-      why the historical data uses the PLN energy consumption instead of
-      Ember (529 TWh in 2025): Ember also includes captive and off-grid
-      generation, and would give a large drop between 2025 and 2026.
-    - Note on the step between 2025 and 2026 (kept as is): the RUPTL
-      sales of 2025 (323.0 TWh) are about 3% higher than the PLN energy
-      consumption of 2025 (313.6 TWh). The national demand therefore
-      rises by 8.4% from 2025 (PLN, 313.6 TWh) to 2026 (RUPTL,
-      340.0 TWh), against 5.2% of growth within the RUPTL. The step is
-      larger for some nodes, e.g., IDN_KAL +13%, IDN_BTM +15%, IDN_SUL
-      +22% and IDN_MAL +36%.
-    - Until 2030, the share of IDN_BTM in the national demand is held at
-      its historical PLN share, and the other nodes are rescaled (the
-      national demand is unchanged), as the RUPTL seems to exclude Batam
-      before 2031.
+    "Production (GWh)" table of the sheet "By_grid_node" of
+    RUPTL_2025-2034_Provincial_Demand_1_2.xlsx, see
+    pln_ruptl.read_node_production):
+    - 2026 - 2034: the national demand is the RUPTL production of
+      Indonesia (sum of the grid nodes, 371.3 TWh in 2026, +5.0% from
+      2025), and the demand of a node is the RUPTL production of the
+      node. The RUPTL only covers PLN assets, which is why the historical
+      data uses the PLN and HEESI on-grid data instead of Ember (529 TWh
+      in 2025): Ember also includes captive and off-grid generation, and
+      would give a large drop between 2025 and 2026.
+    - IDN_BTM, 2026 - 2030 (pln_ruptl.BTM_EXCLUDES_BATAM_UNTIL): the
+      RUPTL row of Kepulauan Riau excludes PT PLN Batam until 2030, so
+      the production of IDN_BTM is interpolated linearly between 2025
+      (6.2 TWh, with Batam) and 2031 (6.0 TWh, first RUPTL year with
+      Batam). The other nodes are the RUPTL values as they are.
     - 2035 onwards: the national demand per capita of 2034 is
       extrapolated with the growth rates of the IAMC scenario (default
       setting). The demand of a node is the national demand multiplied
@@ -141,6 +149,39 @@ Description:
     retrievals.population (IIASA SSP of the IAMC scenario, split into the
     nodes with the BPS shares), so use the same SSP for the population
     when assembling the data.
+
+    2.5. Vietnam
+
+    The historical data of Vietnam and its regions (VNM_NOR, VNM_CEN,
+    VNM_SOU) uses the default setting, up to the last historical year:
+    Ember only (see EMBER_ONLY_CODES), and the regions use the national
+    electricity demand per capita.
+
+    For the future (all IAMC scenarios), Vietnam and its regions follow
+    the PDP VIII of the MOIT (base load scenario, 2030 adjusted to the
+    lower bound of the revised PDP VIII, see
+    socio_economic_data_sources/moit_vietnam.py, annual series of the
+    sheet "Shares & produced" of
+    PDP8_2023_base_case_demand_interpolated.xlsx):
+    - 2026 - 2045: the projected produced electricity (Điện sản xuất,
+      GWh) of Vietnam or of the region, divided by the projected
+      population of retrievals.population (IIASA SSP of the IAMC
+      scenario; gridded shares of the IIASA national population for the
+      regions). The regions add up to the national value.
+    - 2046 onwards: the value of 2045 is extrapolated with the growth
+      rates of the IAMC scenario of Vietnam (default setting).
+    - Any year between the last historical year and 2026: the last
+      historical value is extrapolated with the growth rates of the IAMC
+      scenario.
+    Use the same SSP for the population when assembling the data.
+    Note on the step between 2025 and 2026 (kept as is): the national
+    demand per capita rises by about 24% from 2025 (Ember, 3,319 kWh) to
+    2026 (PDP VIII, 4,118 kWh with SSP2), as the PDP VIII produced
+    electricity of 2025 (378.6 TWh) is higher than the Ember demand. The
+    step differs by region, as the historical demand per capita of the
+    regions is the national one. In forecast.py, the forecasted load of each complete year of
+    2026 - 2045 is reshaped to the projected Pmax and Pmin of the MOIT and
+    scaled to the projected generation (see _adjust_load_to_pdp8).
 """
 
 import functools
@@ -160,6 +201,7 @@ from retrievals.socio_economic_data_sources import (
     doe_philippines,
     ema_singapore,
     eppo_thailand,
+    moit_vietnam,
     pep_philippines,
     pln_ruptl,
     psa_philippines,
@@ -171,16 +213,16 @@ import retrievals.socio_economic_data_sources.world_bank as world_bank
 # Define the countries whose historical electricity demand per capita
 # comes only from Ember, instead of the average of Ember and the World
 # Bank. Their subdivisions use the same national data. Indonesia uses
-# the PLN data instead (see get_historical_data_from_pln).
-EMBER_ONLY_CODES = ["SGP", "MYS", "VNM"]
+# the PLN data instead (see get_historical_data_from_esdm).
+EMBER_ONLY_CODES = ["SGP", "MYS", "VNM", "THA"]
 
 # Define the first year of the EMA projection used for Singapore.
-FIRST_YEAR_OF_EMA_PROJECTION = 2026
+FIRST_YEAR_OF_EMA_PROJECTION = ema_singapore.FIRST_YEAR_OF_PROJECTION
 
 # Define the first and last years of the EPPO projection used for
 # Thailand and its regions.
-FIRST_YEAR_OF_EPPO_PROJECTION = 2026
-LAST_YEAR_OF_EPPO_PROJECTION = 2037
+FIRST_YEAR_OF_EPPO_PROJECTION = eppo_thailand.FIRST_YEAR_OF_PROJECTION
+LAST_YEAR_OF_EPPO_PROJECTION = eppo_thailand.LAST_YEAR_OF_PROJECTION
 
 
 def get_available_scenarios() -> list[str]:
@@ -441,17 +483,18 @@ def get_future_data_from_ruptl(
 
     The national demand follows:
     - from the year after the last historical year to
-      pln_ruptl.LAST_YEAR_OF_PROJECTION (2034): the RUPTL sales of
+      pln_ruptl.LAST_YEAR_OF_PROJECTION (2034): the RUPTL production of
       Indonesia (sum of the grid nodes, "By_grid_node" sheet);
     - after: the national demand per capita of 2034 is extrapolated with
       the growth rates of the IAMC scenario of Indonesia.
 
     The demand of a grid node is the national demand multiplied by the
-    share of the node in the RUPTL sales of the same year (the share of
-    2034 after 2034, see pln_ruptl.get_node_shares). Until 2034, this is
-    the RUPTL sales of the node, except for the years in which the share
-    of IDN_BTM is held at its historical value
-    (pln_ruptl.HOLD_HISTORICAL_BTM_SHARE_UNTIL). The demand is divided by
+    share of the node in the RUPTL production of the same year (the share
+    of 2034 after 2034, see pln_ruptl.get_node_production_shares). Until
+    2034, this is the RUPTL production of the node, except IDN_BTM until
+    pln_ruptl.BTM_EXCLUDES_BATAM_UNTIL (2030), whose production is
+    interpolated between 2025 (with PT PLN Batam) and 2031 (see
+    pln_ruptl.read_node_production). The demand is divided by
     the projected population of retrievals.population (IIASA SSP, split
     into the nodes with the BPS shares), so that the demand of the nodes
     adds up to the national demand.
@@ -480,15 +523,15 @@ def get_future_data_from_ruptl(
     """
     population_scenario = scenario.split("-")[0].upper()
 
-    # Get the projected national demand in TWh: the RUPTL sales of
+    # Get the projected national demand in TWh: the RUPTL production of
     # Indonesia (sum of the grid nodes), converting GWh to TWh.
-    national_sales = pln_ruptl.read_national_sales()
+    national_production = pln_ruptl.read_national_production()
     projection_years = [
         year
-        for year in national_sales.index
+        for year in national_production.index
         if last_historical_year < year <= pln_ruptl.LAST_YEAR_OF_PROJECTION
     ]
-    national_demand = national_sales.loc[projection_years] / 1000
+    national_demand = national_production.loc[projection_years] / 1000
 
     # Get the projected national population, and calculate the national
     # electricity demand per capita, converting TWh to kWh.
@@ -512,12 +555,102 @@ def get_future_data_from_ruptl(
     regional_demand = (
         national_demand_per_capita
         * national_population.reindex(years)
-        * pln_ruptl.get_node_shares(years).loc[code]
+        * pln_ruptl.get_node_production_shares(years).loc[code]
     )
     regional_population = retrievals.population._extract_future_population(
         code, _read_future_population(), [], [], [], population_scenario
     )
     return (regional_demand / regional_population.reindex(years)).dropna()
+
+
+def uses_pdp8_projection(code: str) -> bool:
+    """
+    Check if the future demand of a code comes from the PDP VIII of the
+    MOIT.
+
+    Parameters
+    ----------
+    code : str
+        The code of the country or subdivision of interest.
+
+    Returns
+    -------
+    bool
+        True for Vietnam and its regions.
+    """
+    return code in moit_vietnam.get_codes()
+
+
+def get_future_data_from_pdp8(
+    code: str,
+    scenario: str,
+    growth_rates: pandas.DataFrame,
+    last_historical_value: float,
+    last_historical_year: int,
+) -> pandas.Series:
+    """
+    Get the future electricity demand per capita of Vietnam or one of its
+    regions from the PDP VIII of the MOIT.
+
+    The projected generation of the MOIT is divided by the projected
+    population of retrievals.population from
+    moit_vietnam.FIRST_YEAR_OF_PROJECTION (2026) to
+    moit_vietnam.LAST_YEAR_OF_PROJECTION (2045). Before, the last
+    historical value is extrapolated with the growth rates of the IAMC
+    scenario of Vietnam. After, the value of 2045 is extrapolated with
+    them.
+
+    Parameters
+    ----------
+    code : str
+        The code of Vietnam or one of its regions.
+    scenario : str
+        The IAMC scenario, e.g., SSP2-45. Its SSP is used for the
+        population.
+    growth_rates : pandas.DataFrame
+        The IIASA growth rates of electricity demand per capita.
+    last_historical_value : float
+        The last historical electricity demand per capita in kWh.
+    last_historical_year : int
+        The last historical year.
+
+    Returns
+    -------
+    pandas.Series
+        The future electricity demand per capita in kWh, with the years
+        from the year after the last historical year to 2100 as index.
+    """
+    scenario = scenario.upper()
+    population_scenario = scenario.split("-")[0]
+
+    # Get the projected generation of the MOIT in GWh.
+    demand = moit_vietnam.read_projected_generation().loc[code]
+    demand = demand[
+        (demand.index >= moit_vietnam.FIRST_YEAR_OF_PROJECTION)
+        & (demand.index <= moit_vietnam.LAST_YEAR_OF_PROJECTION)
+        & (demand.index > last_historical_year)
+    ]
+
+    # Get the projected population, as in retrievals.population.
+    population = retrievals.population.get_future_population(
+        code,
+        demand.index.tolist(),
+        population_scenario,
+        _read_future_population(),
+    )
+
+    # Calculate the electricity demand per capita, converting GWh to
+    # kWh.
+    pdp8_demand_per_capita = (demand * 1e6 / population).dropna()
+
+    return _extend_with_iamc_growth_rates(
+        pdp8_demand_per_capita,
+        moit_vietnam.CODE,
+        scenario,
+        growth_rates,
+        last_historical_value,
+        last_historical_year,
+    )
 
 
 def get_ema_scenarios() -> list[str]:
@@ -890,8 +1023,8 @@ def get_regional_historical_data_from_eppo(
 
 def uses_pln_historical_data(code: str) -> bool:
     """
-    Check if the historical demand of a code comes from the PLN energy
-    consumption of the grid nodes of Indonesia.
+    Check if the historical demand of a code comes from the production
+    of the grid nodes of Indonesia (get_esdm_node_production).
 
     Parameters
     ----------
@@ -905,37 +1038,89 @@ def uses_pln_historical_data(code: str) -> bool:
     """
     return code == pln_ruptl.CODE or code in esdm.CODES_OF_NODES.values()
 
-
-def get_pln_national_demand() -> pandas.Series:
+def get_esdm_node_production() -> pandas.DataFrame:
     """
-    Get the historical national electricity demand of Indonesia from PLN.
+    Get the historical electricity production of the grid nodes in GWh.
 
-    The national demand is the sum of the annual energy consumption of
-    the grid nodes ("Grid_Node_Energy_GWh" tab of esdm.ENERGY_FILE_PATH),
-    currently available for 2017 - 2025.
+    The annual production of each node is the annual energy of the
+    hourly profiles of esdm, so that the demand per capita is consistent
+    with them:
+
+    - 2017-2024: the on-grid generation of Indonesia (HEESI 2025,
+      esdm.NATIONAL_TARGETS) split into the nodes by their shares in the
+      PLN net production of the nodes (block A of the
+      "Grid_Node_Netto_GWh" tab of esdm.ENERGY_FILE_PATH), as in step 5
+      of esdm. The shares are taken from the sum of the nodes.
+    - esdm.RUPTL_TARGET_YEARS (2025): the RUPTL production of the nodes
+      (pln_ruptl.read_node_production, including PT PLN Batam in
+      IDN_BTM), the annual energy of the 2025 profiles of esdm.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The production in GWh, with the years as index and the codes of
+        the grid nodes as columns.
+    """
+    #Get the share of each node in the net production of the nodes
+    net_production = esdm.read_annual_net_production()
+    shares = net_production.div(net_production.sum(axis = 1), axis = 0)
+
+    #Split the national on-grid generation into the nodes,
+    #for the years with a national target that are not fitted to the RUPTL
+    on_grid_generation = esdm.NATIONAL_TARGETS['on_grid_generation']
+    years = [
+        year
+        for year in on_grid_generation.index
+        if year in shares.index and year not in esdm.RUPTL_TARGET_YEARS
+    ]    
+    production = shares.loc[years].mul(on_grid_generation.loc[years],axis = 0)
+
+    #Add the RUPTL production of the nodes for the RUPTL target years
+    ruptl = pln_ruptl.read_node_production()
+    for year in esdm.RUPTL_TARGET_YEARS:
+        production.loc[year] = ruptl[year].reindex(production.columns)
+    production.index.name = "year"
+    
+    return production.sort_index()
+
+def get_esdm_national_production() -> pandas.Series:
+    """
+    Get the historical national electricity production of Indonesia.
+
+    The national production is the sum of the annual production of the
+    grid nodes (get_esdm_node_production): the HEESI on-grid generation
+    in 2017 - 2024 and the RUPTL production in 2025.
 
     Returns
     -------
     pandas.Series
-        The national electricity demand in TWh, with the years as index.
+        The national electricity production in TWh, with the years as
+        index.
     """
-    return esdm.read_annual_energy().sum(axis=1, min_count=1).dropna() / 1000
+    return get_esdm_node_production().sum(axis = 1, min_count = 1).dropna() / 1000
 
 
-def get_historical_data_from_pln(
+def get_historical_data_from_esdm(
     code: str,
     global_historical_population: pandas.DataFrame | None = None,
 ) -> pandas.Series:
     """
     Get the historical electricity demand per capita of Indonesia or one
-    of its grid nodes from PLN.
+    of its grid nodes from the HEESI (ESDM) on-grid generation
+    (2017 - 2024) and the RUPTL production (2025).
 
-    The annual energy consumption of the grid node ("Grid_Node_Energy_GWh"
-    tab of esdm.ENERGY_FILE_PATH, Statistik PLN), or of Indonesia (sum of
-    the nodes), is divided by the historical population of the node
-    (World Bank population of Indonesia x BPS share of the node, see
-    retrievals.population) or of Indonesia (World Bank). The data is
-    currently available for 2017 - 2025 only.
+    The annual electricity production of the grid node
+    (get_esdm_node_production), or of Indonesia (sum of the nodes,
+    get_esdm_national_production), is divided by the historical
+    population of the node (World Bank population of Indonesia x BPS
+    share of the node, see retrievals.population) or of Indonesia (World
+    Bank). The data is currently available for 2017 - 2025 only.
+
+    Note: the electricity production (losses included) is used instead
+    of the electricity consumption, so that the annual total of the
+    demand is that of the hourly profiles of esdm (the training data)
+    and of the RUPTL projection (production). Strictly, a demand per
+    capita would be based on consumption, which is about 10% lower.
 
     Parameters
     ----------
@@ -951,9 +1136,9 @@ def get_historical_data_from_pln(
     """
     # Get the demand of Indonesia or of the node in TWh.
     if code == pln_ruptl.CODE:
-        demand = get_pln_national_demand()
+        demand = get_esdm_national_production()
     else:
-        demand = esdm.read_annual_energy()[code].dropna() / 1000
+        demand = get_esdm_node_production()[code].dropna() / 1000
     years = demand.index.tolist()
 
     # Get the population for the same years.
@@ -1042,7 +1227,7 @@ def run_data_retrieval(
     # national PLN demand per capita and the population data.
     if any(uses_pln_historical_data(code) for code in codes):
         global_historical_population = world_bank.download("population")
-        pln_national_demand_per_capita = get_historical_data_from_pln(
+        esdm_national_demand_per_capita = get_historical_data_from_esdm(
             pln_ruptl.CODE, global_historical_population
         )
 
@@ -1116,14 +1301,14 @@ def run_data_retrieval(
                 )
             )
         elif uses_pln_historical_data(code):
-            # Use the PLN energy consumption of Indonesia or the grid
+            # Use the HEESI on-grid generation and RUPTL of Indonesia or the grid
             # node (currently 2017 - 2025 only).
             logging.info(
-                f"Using the PLN energy consumption (Grid_Node_Energy_GWh) "
+                f"Using the HEESI 2025 on-grid generation (2017 - 2024) and the RUPTL (2025) electricity production projection "
                 f"for {code}."
             )
             historical_electricity_demand_per_capita = (
-                get_historical_data_from_pln(
+                get_historical_data_from_esdm(
                     code, global_historical_population
                 )
             )
@@ -1323,7 +1508,7 @@ def run_data_retrieval(
                         )
                     elif uses_ruptl_projection(code):
                         # Calculate the future electricity demand per
-                        # capita from the growth of the RUPTL sales and
+                        # capita from the growth of the RUPTL production and
                         # the RUPTL shares of the nodes, extended with
                         # the growth rates of the IAMC scenario.
                         last_historical_year = max(available_historical_years)
@@ -1332,7 +1517,25 @@ def run_data_retrieval(
                                 code,
                                 future_scenario,
                                 global_future_electricity_demand_per_capita_growth_rates,
-                                pln_national_demand_per_capita.loc[
+                                esdm_national_demand_per_capita.loc[
+                                    last_historical_year
+                                ],
+                                last_historical_year,
+                            )
+                        )
+                    elif uses_pdp8_projection(code):
+                        # Calculate the future electricity demand per
+                        # capita from the projected generation of the
+                        # PDP VIII and the projected population,
+                        # extended with the growth rates of the IAMC
+                        # scenario.
+                        last_historical_year = max(available_historical_years)
+                        future_electricity_demand_per_capita = (
+                            get_future_data_from_pdp8(
+                                code,
+                                future_scenario,
+                                global_future_electricity_demand_per_capita_growth_rates,
+                                historical_electricity_demand_per_capita.loc[
                                     last_historical_year
                                 ],
                                 last_historical_year,

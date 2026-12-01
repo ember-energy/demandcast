@@ -44,8 +44,8 @@ Description:
        and Easter Sunday from 2024) are treated as normal days.
 
     3. Base profiles. The shape of each node is scaled to the node's
-       annual energy consumption ("Grid_Node_Energy_GWh" tab of
-       Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx):
+       annual net production (block A of the "Grid_Node_Netto_GWh" tab
+       of Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx):
            base_node(h) = E_node x shape(h) / sum of shape over the year
        The base profile of Indonesia is the sum of the base node
        profiles (load factor of about 78% in every year).
@@ -63,7 +63,7 @@ Description:
        curve, lower load factor) and k < 1 raises them (flatter curve,
        higher load factor), and the lower the hour, the larger the
        change. The load factor decreases monotonically with k, so a
-       single k matches LF (found by bisection in _solve_exponent), and
+       single k matches LF (found by bisection in utils.time_series.solve_exponent), and
        the annual energy is exactly E. The order of the hours, and so
        the timing of the daily and weekly patterns and of the peak, is
        kept. k is about 1 in 2017-2021 (0.99-1.19), 0.70 in 2022 and
@@ -74,7 +74,7 @@ Description:
        base node profiles: the hours and the nodes are rescaled in turn
        until (a) the nodes add up to the national target in every hour
        and (b) the annual energy of each node is its share of the node
-       energy consumption of the year x E. Each node keeps its own
+       net production of the year x E. Each node keeps its own
        daily and weekly pattern; the node peaks are not targeted and
        result from the fitting.
 
@@ -88,29 +88,16 @@ Description:
            node(h) = P_node x (base_node(h) / max base_node) ** k_node
        so that the peak of the node is P_node and its energy E_node.
        There is no national target and no breakdown into nodes:
-       Indonesia is the sum of the nodes. Two options
-       (RUPTL_TARGET_OPTION):
-       - "power_balance" ("Using power balance", default): the RUPTL
-         power-balance demand of the main grid systems summed by node
-         (RUPTL_2025-2034_Grid_System_Power_Balance_nodes.xlsx, scenario
-         RE Base, the same as ARED in 2025). IDN_BTM has no power-balance
-         table, so it is Kepulauan Riau without Batam island (RUPTL
-         provincial file: 1,171 GWh, 189 MW) + PT PLN Batam (Statistik
-         PLN 2025, BATAM_FILE_PATH: energy consumption 4,201 GWh, peak
-         858 MW); the productions and the peaks are added (5,372 GWh,
-         1,047 MW, load factor 58.6%). In 2025, Indonesia is 353.1 TWh,
-         with a peak of 50.8 GW (sum of the node peaks 51.1 GW).
-       - "provincial" ("Using provincial data"): the RUPTL provincial
-         demand tables summed by node
-         (RUPTL_2025-2034_Provincial_Demand_1_2.xlsx). The row of IDN_BTM
-         is Kepulauan Riau without Batam island; with ADD_BATAM_TO_BTM,
-         PT PLN Batam is added (PLN energy consumption x the RUPTL
-         production / sales ratio of Indonesia, 1.079, with the load
-         factor of Kepulauan Riau). Indonesia is then 353.1 TWh with a
-         peak of 51.2 GW (348.6 TWh and 50.5 GW without Batam).
-       In both options, IDN_BTM is the whole of Kepulauan Riau and
+       Indonesia is the sum of the nodes. The targets are the RUPTL
+       provincial demand tables summed by node
+       (RUPTL_2025-2034_Provincial_Demand_1_2.xlsx). The row of IDN_BTM
+       is Kepulauan Riau without Batam island; with ADD_BATAM_TO_BTM,
+       PT PLN Batam is added (its PLN net production, Grid_Node_Netto_GWh
+       block A, with the load factor of Kepulauan Riau). Indonesia is
+       then 353.6 TWh (348.6 TWh without Batam).
+       IDN_BTM is the whole of Kepulauan Riau and
        IDN_SUM excludes it in 2025, while in 2017-2024
-       (Grid_Node_Energy_GWh) IDN_BTM is PT PLN Batam only and Kepulauan
+       (Grid_Node_Netto_GWh) IDN_BTM is PT PLN Batam only and Kepulauan
        Riau outside Batam is in IDN_SUM (see README_data_methodology.md).
 
     National targets (NATIONAL_TARGETS):
@@ -130,16 +117,15 @@ Description:
     2020 and 2024). The 2025 row is not used (see step 4b).
 
     Notes and limitations:
-    - 2017-2024 are at the level of on-grid generation (HEESI), so their
-      annual energy is about 12-15% higher than the energy consumption
-      of Grid_Node_Energy_GWh (it includes losses and own use). 2025 is
-      at the level of the RUPTL provincial production (mainly sales plus
+    - 2017-2024: HEESI on-grid generation is around 3.1 - 3.8 % above
+    the node net production. 
+    - 2025 is at the level of the RUPTL provincial production (mainly sales plus
       distribution losses, about 4% below the system production in
       Jawa-Bali), so the basis of the energy and of the peak changes
       between 2024 and 2025 (see README_data_methodology.md).
-    - The 2023-2024 national peaks (HEESI, including the generation
+    -The 2023-2024 national peaks (HEESI, including the generation
       subsidiaries) are much higher than the 2025 peak from the RUPTL
-      (61.3 GW in 2024 against 50.8 GW in 2025, power-balance option), and the 2023-2024
+      (61.3 GW in 2024 against 51.3 GW in 2025), and the 2023-2024
       curves much peakier (load factor of about 62% against 79%).
     - All the years reuse the 2017 shapes, so the peak is always on the
       same weekday and hour (a Monday in late October, 18:00-19:00
@@ -176,8 +162,7 @@ Description:
       group and region, 2017-2024 (average energy shares of the nodes,
       get_average_energy_shares)
     - PT PLN (Persero), RUPTL 2025-2034, provincial projections of sales,
-      production and peak load, and power balance of the grid systems
-      (Chapter V.5.7) (2025 node targets)
+      production and peak load (2025 node targets)
 """
 
 import functools
@@ -189,6 +174,7 @@ import holidays
 import numpy
 import pandas
 import utils.entities
+import utils.time_series
 
 # Define the file and sheet with the annual PLN electricity sales.
 SALES_FILE_PATH = os.path.join(
@@ -228,6 +214,8 @@ HOLIDAY_WINDOWS = {
     "Hari Raya Idul Fitri": (7, 7),
     "Hari Raya Natal": (1, 1),
     "Tahun Baru Masehi": (0, 1),
+    "Hari Buruh Internasional":(0,0),
+    "Tahun Baru Imlek": (0,0)
 }
 
 # Define the file and sheet with the annual energy consumption of the
@@ -236,6 +224,15 @@ ENERGY_FILE_PATH = os.path.join(
     PLN_FOLDER, "Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx"
 )
 ENERGY_SHEET_NAME = "Grid_Node_Energy_GWh"
+
+# Define the sheet with the annual net production of the nodes (block
+# A: net production minus the energy received from other PLN units,
+# counted once), used for the base profiles and the split into the
+# nodes. Block A starts with its header on the fifth row and has one
+# row per node (block B, below, is double-counted and not used).
+NET_PRODUCTION_SHEET_NAME = "Grid_Node_Netto_GWh"
+NET_PRODUCTION_HEADER_ROW = 4
+NET_PRODUCTION_ROWS = 8
 
 # Define the national annual targets of the profile of Indonesia, from
 # content-handbook-of-energy-and-economic-statistics-of-indonesia-
@@ -277,33 +274,20 @@ RUPTL_TARGET_YEARS = [2025]
 # the average node peak load from the production and the load factor.
 RUPTL_HOURS_PER_YEAR = 8760
 
-# Define the source of the RUPTL node targets (get_ruptl_node_targets):
-# - "provincial" ("Using provincial data"): the RUPTL provincial demand
-#   tables summed by node (pln_ruptl.FILE_PATH);
-# - "power_balance" ("Using power balance"): the RUPTL power-balance
-#   demand of the grid systems summed by node
-#   (pln_ruptl.POWER_BALANCE_FILE_PATH), for all the nodes but IDN_BTM,
-#   which is not in the power balance (see BATAM_FILE_PATH).
-RUPTL_TARGET_OPTION = "provincial"
-
-# Provincial option: the RUPTL row of IDN_BTM is PLN Kepulauan Riau
-# without Batam island (supplied by PT PLN Batam, not in the RUPTL).
-# Define whether an estimate of PT PLN Batam is added to it. If False,
-# IDN_BTM is the RUPTL row of Kepulauan Riau only.
+# The RUPTL row of IDN_BTM is PLN Kepulauan Riau without Batam island
+# (supplied by PT PLN Batam, not in the RUPTL). Define whether an
+# estimate of PT PLN Batam is added to it. If False, IDN_BTM is the
+# RUPTL row of Kepulauan Riau only.
 ADD_BATAM_TO_BTM = True
 BTM_CODE = "IDN_BTM"
 
-# Power-balance option: define the file with the energy consumption
-# (Grid_Node_Energy_GWh) and peak load (Grid_Node_Peak_MW) of PT PLN
-# Batam (IDN_BTM in these tabs), from Statistik PLN. IDN_BTM is
-# Kepulauan Riau without Batam (production and average peak load of the
-# RUPTL provincial file) + PT PLN Batam (energy consumption and peak
-# load of Statistik PLN).
+# Define the file and block of the net production of PT PLN Batam
+# (IDN_BTM in block A of Grid_Node_Netto_GWh), from Statistik PLN, added
+# to IDN_BTM if ADD_BATAM_TO_BTM.
 BATAM_FILE_PATH = ENERGY_FILE_PATH # Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx
-BATAM_ENERGY_SHEET_NAME = "Grid_Node_Netto_GWh"
-BATAM_PEAK_SHEET_NAME = "Grid_Node_Peak_MW"
-BATAM_ENERGY_HEADER_ROW = 4     #Head of Block A ("Grid node", years)
-BATAM_ENERGY_ROWS = 8           # the 8 nodes of block A (block B is double-counted)
+BATAM_ENERGY_SHEET_NAME = NET_PRODUCTION_SHEET_NAME
+BATAM_ENERGY_HEADER_ROW = NET_PRODUCTION_HEADER_ROW
+BATAM_ENERGY_ROWS = NET_PRODUCTION_ROWS
 
 
 # Define the tolerance and maximum number of iterations of the
@@ -540,6 +524,29 @@ def read_annual_energy() -> pandas.DataFrame:
     return read_node_sheet(ENERGY_FILE_PATH, ENERGY_SHEET_NAME)
 
 
+def read_annual_net_production() -> pandas.DataFrame:
+    """
+    Read the annual net production of each grid node from PLN Statistiks.
+
+    The net production is block A of NET_PRODUCTION_SHEET_NAME: net
+    production minus the energy received from other PLN units, summed
+    over the PLN units of the node. It adds up to the net production of
+    Indonesia (except 346 GWh in 2019, see the notes of the sheet).
+
+    Returns
+    -------
+    pandas.DataFrame
+        The annual net production in GWh, with the years as index and
+        the codes of the subdivisions as columns.
+    """
+    return read_node_sheet(
+        ENERGY_FILE_PATH,
+        NET_PRODUCTION_SHEET_NAME,
+        header=NET_PRODUCTION_HEADER_ROW,
+        nrows=NET_PRODUCTION_ROWS,
+    )
+
+
 def _get_holiday_days(year: int) -> dict[pandas.Timestamp, tuple[str, int]]:
     """
     Get the days of the holidays of a year, with the days around them.
@@ -657,8 +664,8 @@ def _build_base_node_demand(code: str) -> pandas.Series:
     """
     Build the base hourly demand of a grid node.
 
-    The load shape of each year is scaled to the node's annual energy
-    consumption of the year.
+    The load shape of each year is scaled to the node's annual net
+    production of the year.
 
     Parameters
     ----------
@@ -671,12 +678,12 @@ def _build_base_node_demand(code: str) -> pandas.Series:
         The base hourly demand in MW, with a timezone-aware index.
     """
     shape = read_load_shapes()[code]
-    energy = read_annual_energy()[code].dropna()
+    energy = read_annual_net_production()[code].dropna()
 
     demand_of_years = []
     for year in energy.index:
-        # Scale the load shape of the year to the annual energy (GWh ->
-        # MWh). Each step lasts one hour, so the hourly demand in MW
+        # Scale the load shape of the year to the annual net production
+        # (GWh -> MWh). Each step lasts one hour, so the hourly demand in MW
         # equals the hourly energy in MWh, and the hourly demand sums
         # to the annual energy.
         shape_of_year = _map_shape_to_year(shape, year)
@@ -696,45 +703,6 @@ def _build_base_node_demand(code: str) -> pandas.Series:
         utils.entities.get_time_zone(code), ambiguous="NaT", nonexistent="NaT"
     )
     return demand[demand.index.notna()]
-
-
-def _solve_exponent(shape: numpy.ndarray, load_factor: float) -> float:
-    """
-    Find the exponent k so that the load factor of shape**k is the target.
-
-    The shape is normalised by its peak (maximum of 1), so shape**k
-    keeps its peak of 1 for any k, and its mean (the load factor)
-    decreases when k increases.
-
-    Parameters
-    ----------
-    shape : numpy.ndarray
-        The hourly load shape, in per unit of its peak.
-    load_factor : float
-        The target load factor, between 0 and 1.
-
-    Returns
-    -------
-    float
-        The exponent k.
-
-    Raises
-    ------
-    ValueError
-        If the target load factor cannot be reached.
-    """
-    lower, upper = 1e-3, 100.0
-    if not (shape**upper).mean() < load_factor < (shape**lower).mean():
-        raise ValueError(f"The load factor {load_factor} cannot be reached.")
-
-    # Bisect on the logarithm of k.
-    for _ in range(200):
-        middle = (lower * upper) ** 0.5
-        if (shape**middle).mean() > load_factor:
-            lower = middle
-        else:
-            upper = middle
-    return (lower * upper) ** 0.5
 
 
 def _fit_to_targets(
@@ -786,118 +754,66 @@ def get_ruptl_node_targets(year: int) -> pandas.DataFrame:
     Get the annual targets of the grid nodes from the RUPTL.
 
     The production (GWh), load factor and average peak load (MW) of each
-    node come from the sheet "By_grid_node" of a RUPTL file (pln_ruptl),
-    depending on RUPTL_TARGET_OPTION:
+    node come from the RUPTL provincial demand tables summed by node
+    (sheet "By_grid_node" of pln_ruptl.FILE_PATH), used as they are. The
+    row of IDN_BTM is PLN Kepulauan Riau without Batam island, which is
+    supplied by PT PLN Batam and is not in the RUPTL. If ADD_BATAM_TO_BTM
+    is True, PT PLN Batam is added to IDN_BTM: its PLN net production in
+    the year (block A of Grid_Node_Netto_GWh, BATAM_FILE_PATH), with the
+    load factor of Kepulauan Riau (so that the load factor of the node
+    is unchanged).
 
-    - "provincial" ("Using provincial data"): the RUPTL provincial
-      demand tables summed by node (pln_ruptl.FILE_PATH), used as they
-      are. The row of IDN_BTM is PLN Kepulauan Riau without Batam
-      island, which is supplied by PT PLN Batam and is not in the RUPTL.
-      If ADD_BATAM_TO_BTM is True, an estimate of PT PLN Batam is added
-      to IDN_BTM: its PLN energy consumption in the year
-      (read_annual_energy) times the ratio of the RUPTL production to
-      the RUPTL sales of Indonesia, with the load factor of Kepulauan
-      Riau.
-    - "power_balance" ("Using power balance"): the RUPTL power-balance
-      demand of the main grid systems summed by node
-      (pln_ruptl.POWER_BALANCE_FILE_PATH, scenario
-      pln_ruptl.POWER_BALANCE_SCENARIO), for all the nodes but IDN_BTM,
-      which has no power-balance table. IDN_BTM is Kepulauan Riau
-      without Batam (production and average peak load of the RUPTL
-      provincial file) + PT PLN Batam (energy consumption and peak load
-      of Statistik PLN, BATAM_FILE_PATH): the productions and the peaks
-      are added, and the load factor follows from them.
-
-    In both options, the average peak load is production x 1000 /
-    (load factor x RUPTL_HOURS_PER_YEAR), as in the RUPTL sheets.
+    The average peak load is production x 1000 / (load factor x
+    RUPTL_HOURS_PER_YEAR), as in the RUPTL sheet.
 
     Parameters
     ----------
     year : int
-        The year of interest (2025-2034; 2017-2025 for PT PLN Batam).
+        The year of interest (2025-2034; 2017-2025 if ADD_BATAM_TO_BTM,
+        as the net production of PT PLN Batam is needed).
 
     Returns
     -------
     pandas.DataFrame
         The production (GWh), load factor and peak load (MW) of each
         node, with the codes of the nodes as index.
-
-    Raises
-    ------
-    ValueError
-        If RUPTL_TARGET_OPTION is not a known option.
     """
     # Import here, as pln_ruptl imports this module.
     from retrievals.socio_economic_data_sources import pln_ruptl
 
-    def read_targets(**kwargs) -> pandas.DataFrame:
-        # Read the production, load factor and average peak load of the
-        # nodes in the year from a RUPTL file.
-        return pandas.DataFrame(
-            {
-                "production": pln_ruptl.read_node_table(
-                    pln_ruptl.PRODUCTION_TABLE_TITLE, **kwargs
-                )[year],
-                "load_factor": pln_ruptl.read_node_table(
-                    pln_ruptl.LOAD_FACTOR_TABLE_TITLE, additive=False, **kwargs
-                )[year],
-                "peak_load": pln_ruptl.read_node_table(
-                    pln_ruptl.PEAK_TABLE_TITLE, additive=False, **kwargs
-                )[year],
-            }
+    # Read the production, load factor and average peak load of the
+    # nodes in the year (copied from the cached tables).
+    targets = pandas.DataFrame(
+        {
+            "production": pln_ruptl.read_node_table(
+                pln_ruptl.PRODUCTION_TABLE_TITLE
+            )[year],
+            "load_factor": pln_ruptl.read_node_table(
+                pln_ruptl.LOAD_FACTOR_TABLE_TITLE, additive=False
+            )[year],
+            "peak_load": pln_ruptl.read_node_table(
+                pln_ruptl.PEAK_TABLE_TITLE, additive=False
+            )[year],
+        }
+    ).copy()
+
+    if ADD_BATAM_TO_BTM:
+        # Add PT PLN Batam: its PLN net production (Grid_Node_Netto_GWh,
+        # block A), with the load factor of Kepulauan Riau.
+        batam_energy = read_node_sheet(
+            BATAM_FILE_PATH,
+            BATAM_ENERGY_SHEET_NAME,
+            header=BATAM_ENERGY_HEADER_ROW,
+            nrows=BATAM_ENERGY_ROWS,
         )
-
-    node_codes = list(CODES_OF_NODES.values())
-    provincial = read_targets()
-
-    if RUPTL_TARGET_OPTION == "provincial":
-        targets = provincial
-        if ADD_BATAM_TO_BTM:
-            # Add PT PLN Batam: its PLN net production (Grid_Node_Netto_GWh, block A), with the load
-            # factor of Kepulauan Riau (so that of the node is unchanged).
-            batam_energy = read_node_sheet(
-                BATAM_FILE_PATH, BATAM_ENERGY_SHEET_NAME,
-                header = BATAM_ENERGY_HEADER_ROW, nrows = BATAM_ENERGY_ROWS
-            )
-            
-            targets.loc[BTM_CODE, "production"] += batam_energy.loc[year, BTM_CODE]
-            targets.loc[BTM_CODE, "peak_load"] = (
-                targets.loc[BTM_CODE, "production"]
-                * 1000
-                / (targets.loc[BTM_CODE, "load_factor"] * RUPTL_HOURS_PER_YEAR)
-            )
-        return targets.loc[node_codes]
-
-    if RUPTL_TARGET_OPTION == "power_balance":
-        targets = read_targets(
-            file_path=pln_ruptl.POWER_BALANCE_FILE_PATH,
-            block=pln_ruptl.POWER_BALANCE_SCENARIO,
-            allow_missing=(BTM_CODE,),
-        )
-
-        # IDN_BTM: Kepulauan Riau without Batam (RUPTL provincial) +
-        # PT PLN Batam (Statistik PLN). Add the productions and the
-        # peaks, and derive the load factor.
-        batam_energy = read_node_sheet(BATAM_FILE_PATH, BATAM_ENERGY_SHEET_NAME, header = BATAM_ENERGY_HEADER_ROW, nrows = BATAM_ENERGY_ROWS)
-        batam_peak = read_node_sheet(BATAM_FILE_PATH, BATAM_PEAK_SHEET_NAME)
-        targets.loc[BTM_CODE, "production"] = (
-            provincial.loc[BTM_CODE, "production"]
-            + batam_energy.loc[year, BTM_CODE]
-        )
+        targets.loc[BTM_CODE, "production"] += batam_energy.loc[year, BTM_CODE]
         targets.loc[BTM_CODE, "peak_load"] = (
-            provincial.loc[BTM_CODE, "peak_load"] + batam_peak.loc[year, BTM_CODE]
-        )
-        targets.loc[BTM_CODE, "load_factor"] = (
             targets.loc[BTM_CODE, "production"]
             * 1000
-            / (targets.loc[BTM_CODE, "peak_load"] * RUPTL_HOURS_PER_YEAR)
+            / (targets.loc[BTM_CODE, "load_factor"] * RUPTL_HOURS_PER_YEAR)
         )
-        return targets.loc[node_codes]
 
-    raise ValueError(
-        f"Unknown RUPTL_TARGET_OPTION {RUPTL_TARGET_OPTION!r}: use "
-        "'provincial' or 'power_balance'."
-    )
+    return targets.loc[list(CODES_OF_NODES.values())]
 
 
 @functools.lru_cache(maxsize=1)
@@ -932,7 +848,7 @@ def get_demands() -> pandas.DataFrame:
         .dropna()
         .tz_convert(time_zone)
     )
-    energy = read_annual_energy()
+    energy = read_annual_net_production()
 
     demand_of_years = []
     for year, base_of_year in base.groupby(base.index.year):
@@ -953,7 +869,7 @@ def get_demands() -> pandas.DataFrame:
                 )
                 node_shape = base_of_year[code].to_numpy()
                 node_shape = node_shape / node_shape.max()
-                exponents[code] = _solve_exponent(node_shape, load_factor)
+                exponents[code] = utils.time_series.solve_exponent(node_shape, load_factor)
                 fitted[code] = peak_load * node_shape ** exponents[code]
 
             demand_of_year = pandas.DataFrame(
@@ -984,11 +900,11 @@ def get_demands() -> pandas.DataFrame:
         load_factor = generation / (peak_load * len(base_of_year))
         national_base = base_of_year.sum(axis=1).to_numpy()
         national_shape = national_base / national_base.max()
-        exponent = _solve_exponent(national_shape, load_factor)
+        exponent = utils.time_series.solve_exponent(national_shape, load_factor)
         national_target = peak_load * national_shape**exponent
 
         # Split the national energy into the nodes with their shares of
-        # the node energy consumption of the year.
+        # the node net production of the year.
         node_energy = energy.loc[year, node_codes].to_numpy()
         energy_target = national_target.sum() * node_energy / node_energy.sum()
 
@@ -1007,7 +923,7 @@ def get_demands() -> pandas.DataFrame:
             f"{demand_of_year['IDN'].mean() / demand_of_year['IDN'].max():.4f}, "
             f"energy {demand_of_year['IDN'].sum() / 1e6:.1f} TWh "
             f"({demand_of_year['IDN'].sum() / 1000 / node_energy.sum():.3f} x "
-            "node energy consumption)."
+            "node net production)."
         )
 
     return pandas.concat(demand_of_years)

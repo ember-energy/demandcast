@@ -2,8 +2,8 @@
 
 # OPTIONAL.
 # The machine learning algorithm to be used for forecasting.
-model_path: "D:/Modelling/demandcast/demandcast/ml_models/trained/xgboost_model_20261124_180518.json"
-data_path: "D:/Modelling/demandcast/demandcast/data/assembled/20261124/assembled_data_for_forecasting_20261124_180626.parquet"
+model_path: "D:/Modelling/demandcast/demandcast/ml_models/trained/xgboost_model_20261130_193611.json"
+data_path: "D:/Modelling/demandcast/demandcast/data/assembled/20261130/assembled_data_for_forecasting_20261130_224829.parquet"
 
 # OPTIONAL. (default: BASE)
 # EMA scenario of the projected peak load of Singapore: BASE (Base EDF)
@@ -21,3 +21,12 @@ scenario_for_peak_load_sgp: BASE
 # that its maximum is the Pmax, its minimum the Pmin, and its annual
 # energy the produced electricity of the PDP VIII of the MOIT.
 adjust_load_to_pdp8: true
+
+# OPTIONAL (default: true).
+# Whether to reshape the forecasted load of the grid nodes of Indonesia
+# (IDN_JAW, IDN_SUM, IDN_BTM, IDN_KAL, IDN_SUL, IDN_NUS, IDN_MAL,
+# IDN_PAP) in each complete year of 2026-2034 so that its annual energy
+# is the production and its peak the average node peak load of the
+# RUPTL 2025-2034 (sheet "By_grid_node" of
+# RUPTL_2025-2034_Provincial_Demand_1_2.xlsx).
+adjust_load_to_ruptl: true

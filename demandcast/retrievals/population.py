@@ -91,6 +91,10 @@ import retrievals.socio_economic_data_sources.world_bank as world_bank
 # cases, the NSO is used to split the national population into regions.
 USE_NSO_NATIONAL_TOTAL = False
 
+# Define the available years for gridded population data.
+AVAILABLE_HISTORICAL_YEARS_OF_GRIDDED_DATA = list(range(2000, 2021, 5))
+AVAILABLE_FUTURE_YEARS_OF_GRIDDED_DATA = list(range(2025, 2101, 5))
+
 
 def get_available_scenarios() -> list[str]:
     """
@@ -607,6 +611,49 @@ def get_future_population_from_psa(code: str, scenario: str) -> pandas.Series:
     return share * national_population
 
 
+def get_future_population(
+    code: str,
+    years: list[int],
+    scenario: str,
+    global_future_population: pandas.DataFrame | None = None,
+) -> pandas.Series:
+    """
+    Get the future population of a country or subdivision.
+
+    This function returns the future population for the given years
+    using the same method as the population retrieval (e.g., gridded
+    data scaled to the IIASA national population for subdivisions).
+
+    Parameters
+    ----------
+    code : str
+        The code of the country or subdivision of interest.
+    years : list[int]
+        The future years of interest.
+    scenario : str
+        The scenario of the future population data (e.g., SSP2).
+    global_future_population : pandas.DataFrame | None, optional
+        The global future population data of IIASA. If None, it is read.
+
+    Returns
+    -------
+    pandas.Series
+        The future population for the given years.
+    """
+    if global_future_population is None:
+        global_future_population = iiasa.read("population")
+
+    future_population = _extract_future_population(
+        code,
+        global_future_population,
+        years,
+        AVAILABLE_FUTURE_YEARS_OF_GRIDDED_DATA,
+        AVAILABLE_HISTORICAL_YEARS_OF_GRIDDED_DATA,
+        scenario,
+    )
+    return future_population.reindex(years)
+
+
 def _extract_future_population(
     code: str,
     global_future_population: pandas.DataFrame,
@@ -807,8 +854,10 @@ def run_data_retrieval(
     )
 
     # Define the available years for gridded population data.
-    available_historical_years_of_gridded_data = list(range(2000, 2021, 5))
-    available_future_years_of_gridded_data = list(range(2025, 2101, 5))
+    available_historical_years_of_gridded_data = (
+        AVAILABLE_HISTORICAL_YEARS_OF_GRIDDED_DATA
+    )
+    available_future_years_of_gridded_data = AVAILABLE_FUTURE_YEARS_OF_GRIDDED_DATA
 
     # Loop over the countries and subdivisions.
     for code in tqdm(codes, desc="Countries and subdivisions"):

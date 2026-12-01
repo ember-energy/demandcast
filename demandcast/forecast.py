@@ -7,6 +7,39 @@ Description:
     This script produces forecasts using a trained machine learning
     model and input features, saving the predictions to a specified
     output file.
+
+    Country-specific description explain the scaling and reshaping of the forecasted load
+    to align with national/sub-national PDPs, electricity projections, etc
+
+    1. Country-specific description
+
+    a. Singapore
+
+    For Singapore, if scenario_for_peak_load_sgp is set in the configuration
+    (BASE or UPPER, default as BASE), the forecasted load of each complete local year of
+    the EMA projection (2026-2034) is reshaped so that its peak is the
+    projected system peak demand of the EMA scenario, keeping its annual
+    energy (see _adjust_peak_load_to_ema). The annual energy must be the
+    projected generation of the same EMA scenario, otherwise an error is
+    raised.
+
+    b. Vietnam 
+
+    For Vietnam and its regions (VNM, VNM_NOR, VNM_CEN, VNM_SOU), if
+    adjust_load_to_pdp8 is true in the configuration (default), the
+    forecasted load of each complete local year of 2026 - 2045 is
+    reshaped so that its maximum is the projected Pmax, its minimum the
+    projected Pmin, and its annual energy the projected generation of
+    the PDP VIII of the MOIT (see _adjust_load_to_pdp8).
+
+    c. Indonesia
+
+    For the grid nodes of Indonesia (IDN_JAW, IDN_SUM, IDN_BTM, IDN_KAL,
+    IDN_SUL, IDN_NUS, IDN_MAL, IDN_PAP), if adjust_load_to_ruptl is true
+    in the configuration (default), the forecasted load of each complete
+    local year of 2026 - 2034 is scaled to the projected production and
+    reshaped to the projected average node peak load of the RUPTL
+    2025-2034 provincial data (see _adjust_load_to_ruptl).
 """
 
 import logging
@@ -15,12 +48,20 @@ from typing import Optional
 
 import ml_models.xgboost
 import pandas
+import retrievals.socio_economic_data_sources.ema_singapore as ema_singapore
+import retrievals.socio_economic_data_sources.moit_vietnam as moit_vietnam
+import retrievals.socio_economic_data_sources.pln_ruptl as pln_ruptl
 import utils.config
 import utils.ml
+import utils.time_series
 from pydantic import BaseModel, ValidationError
 import pandas as pd
 import numpy as np
 
+# Define the relative difference between the annual energy of the
+# forecast and the projected generation above which an error is raised
+# for VNM and IDN (see _adjust_load_to_pdp8 and _adjust_load_to_ruptl).
+ENERGY_TOLERANCE = 0.01
 
 def _read_and_check_configuration() -> BaseModel:
     """
@@ -41,6 +82,9 @@ def _read_and_check_configuration() -> BaseModel:
     class ConfigModel(BaseModel):
         model_path: Optional[str] = None
         data_path: Optional[str] = None
+        scenario_for_peak_load_sgp: Optional[str] = None
+        adjust_load_to_pdp8: bool = True
+        adjust_load_to_ruptl: bool = True
 
     # Read the configuration.
     raw_config = utils.config.read_configuration(
@@ -172,10 +216,364 @@ def _construct_output_dataset(
     return output_dataset
 
 
+def _adjust_peak_load_to_ema(
+    output_dataset: pandas.DataFrame,
+    group_column: str,
+    scenario: str,
+) -> pandas.DataFrame:
+    """
+    Reshape the forecasted load of Singapore to the EMA projected peak.
+
+    For each complete local year of Singapore from
+    ema_singapore.FIRST_YEAR_OF_PROJECTION to the last year of the EMA
+    projection (2034), the forecasted load is reshaped so that its peak
+    is the projected system peak demand of the scenario (Table 1a),
+    keeping its annual energy (utils.time_series.reshape_to_peak):
+        load'(h) = P x (load(h) / max load) ** k
+    The order of the hours, and so the timing of the daily and weekly
+    patterns and of the peak, is kept. Before, the annual energy is
+    checked to be the projected generation of the same scenario (Table
+    1b), as it is when the data is assembled with that EMA scenario.
+
+    The other entities and years are not changed. The load before the
+    adjustment is kept in the column "Forecast Load before peak
+    adjustment (MW)".
+
+    Parameters
+    ----------
+    output_dataset : pandas.DataFrame
+        The output dataset, with the group column, "Local year" and
+        "Forecast Load (MW)".
+    group_column : str
+        The column of the entity codes (e.g., "Entity code").
+    scenario : str
+        The EMA scenario of the peak load: BASE or UPPER.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The output dataset, with the adjusted forecast load of Singapore.
+
+    Raises
+    ------
+    ValueError
+        If the scenario is not an EMA scenario, or if the annual energy
+        of a year is not the projected generation of the same scenario
+        (see ema_singapore.check_scenario_of_generation).
+    """
+    scenario = scenario.upper()
+    if scenario not in ema_singapore.get_scenarios():
+        raise ValueError(
+            f"scenario_for_peak_load_sgp must be one of {ema_singapore.get_scenarios()} "
+            f"or null, not {scenario!r}."
+        )
+
+    is_singapore = output_dataset[group_column] == ema_singapore.CODE
+    if not is_singapore.any():
+        logging.warning(
+            f"scenario_for_peak_load_sgp is {scenario}, but {ema_singapore.CODE} "
+            "is not in the dataset: no peak load is adjusted."
+        )
+        return output_dataset
+
+    peak_loads = ema_singapore.read_projected_peak_load(scenario)
+    _keep_load_before_adjustment(output_dataset)
+
+    local_years = output_dataset.loc[is_singapore, "Local year"].astype(int)
+    for year, index in local_years.groupby(local_years).groups.items():
+        if not (
+            ema_singapore.FIRST_YEAR_OF_PROJECTION <= year <= peak_loads.index.max()
+        ):
+            logging.info(
+                f"{ema_singapore.CODE} {year}: outside the EMA projection used "
+                f"for the annual demand ({ema_singapore.FIRST_YEAR_OF_PROJECTION}"
+                f"-{peak_loads.index.max()}), the peak load is not adjusted."
+            )
+            continue
+
+        hours_in_year = 8784 if pandas.Timestamp(year=year, month=1, day=1).is_leap_year else 8760
+        if len(index) != hours_in_year:
+            logging.warning(
+                f"{ema_singapore.CODE} {year}: {len(index)} of {hours_in_year} "
+                "hours in the dataset (partial year), the peak load is not "
+                "adjusted."
+            )
+            continue
+
+        # Check that the annual energy is the generation of the scenario.
+        load = output_dataset.loc[index, "Forecast Load (MW)"]
+        ema_singapore.check_scenario_of_generation(load.sum() / 1000, year, scenario)
+
+        # Reshape the load to the projected peak, keeping its energy.
+        adjusted_load, exponent = utils.time_series.reshape_to_peak(
+            load, peak_loads[year]
+        )
+        output_dataset.loc[index, "Forecast Load (MW)"] = adjusted_load
+        logging.info(
+            f"{ema_singapore.CODE} {year}: peak load adjusted to the EMA "
+            f"{scenario} projection, from {load.max():,.0f} MW to "
+            f"{adjusted_load.max():,.0f} MW (exponent {exponent:.3f}, load "
+            f"factor {load.mean() / load.max():.1%} -> "
+            f"{adjusted_load.mean() / adjusted_load.max():.1%}, energy "
+            f"{adjusted_load.sum() / 1000:,.0f} GWh)."
+        )
+
+    return output_dataset
+
+
+def _keep_load_before_adjustment(output_dataset: pandas.DataFrame) -> None:
+    """
+    Keep the forecast load before any adjustment, in place.
+
+    The column "Forecast Load before peak adjustment (MW)" is created
+    only once, so that it keeps the unadjusted load if several
+    adjustments (e.g., EMA and PDP VIII) are applied.
+
+    Parameters
+    ----------
+    output_dataset : pandas.DataFrame
+        The output dataset, with "Forecast Load (MW)".
+    """
+    column = "Forecast Load before peak adjustment (MW)"
+    if column not in output_dataset.columns:
+        output_dataset[column] = output_dataset["Forecast Load (MW)"]
+
+
+def _adjust_load_to_pdp8(
+    output_dataset: pandas.DataFrame,
+    group_column: str,
+) -> pandas.DataFrame:
+    """
+    Reshape the forecasted load of Vietnam and its regions to the PDP VIII.
+
+    For each entity of moit_vietnam.get_codes() and each complete local
+    year from moit_vietnam.FIRST_YEAR_OF_PROJECTION (2026) to
+    moit_vietnam.LAST_YEAR_OF_PROJECTION (2045), the forecasted load is
+    reshaped so that its maximum is the projected Pmax, its minimum the
+    projected Pmin, and its annual energy the projected generation of the
+    MOIT (utils.time_series.reshape_to_peak_and_minimum):
+        s(h) = (load(h) - min load) / (max load - min load)
+        load'(h) = Pmin + (Pmax - Pmin) x s(h) ** k
+    The order of the hours, and so the timing of the daily and weekly
+    patterns, of the peak and of the minimum, is kept.
+
+    The annual energy of the forecast is already the projected generation
+    when the data is assembled with the annual electricity demand per
+    capita of retrievals.annual_electricity_demand_per_capita and the
+    same SSP for the population. An error is raised if it differs by
+    more than ENERGY_TOLERANCE, because the annual electricity demand
+    per capita is also a feature of the model: a different value changes
+    the predicted shape, which rescaling the energy does not correct.
+    Within ENERGY_TOLERANCE, the load is scaled to the projected
+    generation.
+
+    The other entities and years are not changed. The load before the
+    adjustment is kept in the column "Forecast Load before peak
+    adjustment (MW)".
+
+    Parameters
+    ----------
+    output_dataset : pandas.DataFrame
+        The output dataset, with the group column, "Local year" and
+        "Forecast Load (MW)".
+    group_column : str
+        The column of the entity codes (e.g., "Entity code").
+
+    Returns
+    -------
+    pandas.DataFrame
+        The output dataset, with the adjusted forecast load of Vietnam
+        and its regions.
+
+    Raises
+    ------
+    ValueError
+        If the annual energy of a year differs from the projected
+        generation by more than ENERGY_TOLERANCE.
+    """
+    is_vietnam = output_dataset[group_column].isin(moit_vietnam.get_codes())
+    if not is_vietnam.any():
+        return output_dataset
+
+    generation = moit_vietnam.read_projected_generation()
+    peak_loads = moit_vietnam.read_projected_peak_load()
+    minimum_loads = moit_vietnam.read_projected_minimum_load()
+    _keep_load_before_adjustment(output_dataset)
+
+    keys = output_dataset.loc[is_vietnam, [group_column, "Local year"]].astype(
+        {"Local year": int}
+    )
+    for (code, year), index in keys.groupby(
+        [group_column, "Local year"]
+    ).groups.items():
+        if not (
+            moit_vietnam.FIRST_YEAR_OF_PROJECTION
+            <= year
+            <= moit_vietnam.LAST_YEAR_OF_PROJECTION
+        ):
+            continue
+
+        hours_in_year = (
+            8784 if pandas.Timestamp(year=year, month=1, day=1).is_leap_year else 8760
+        )
+        if len(index) != hours_in_year:
+            logging.warning(
+                f"{code} {year}: {len(index)} of {hours_in_year} hours in the "
+                "dataset (partial year), the load is not adjusted to the PDP "
+                "VIII."
+            )
+            continue
+
+        # Compare the annual energy of the forecast with the projected
+        # generation.
+        load = output_dataset.loc[index, "Forecast Load (MW)"]
+        energy = load.sum() / 1000
+        target_energy = generation.loc[code, year]
+        if abs(energy / target_energy - 1) > ENERGY_TOLERANCE:
+            raise ValueError(
+                f"{code} {year}: the annual energy of the forecast "
+                f"({energy:,.0f} GWh) differs from the PDP VIII generation "
+                f"({target_energy:,.0f} GWh) by "
+                f"{energy / target_energy - 1:+.1%}. Check the scenario of the "
+                "annual electricity demand per capita and of the population "
+                "used when assembling the data, and assemble the data again."
+            )
+
+        # Reshape the load to the projected Pmax, Pmin and generation.
+        adjusted_load, exponent = utils.time_series.reshape_to_peak_and_minimum(
+            load,
+            peak_loads.loc[code, year],
+            minimum_loads.loc[code, year],
+            target_energy * 1000 / hours_in_year,
+        )
+        output_dataset.loc[index, "Forecast Load (MW)"] = adjusted_load
+        logging.info(
+            f"{code} {year}: load adjusted to the PDP VIII, peak "
+            f"{load.max():,.0f} -> {adjusted_load.max():,.0f} MW, minimum "
+            f"{load.min():,.0f} -> {adjusted_load.min():,.0f} MW, energy "
+            f"{energy:,.0f} -> {adjusted_load.sum() / 1000:,.0f} GWh "
+            f"(exponent {exponent:.3f})."
+        )
+
+    return output_dataset
+
+
+def _adjust_load_to_ruptl(
+        output_dataset: pandas.DataFrame,
+        group_column:  str,
+) ->  pandas.DataFrame:
+    """
+    Reshape the forecasted load of IDN's grid nodes to the RUPTL projections.
+
+    For each grid node (pln_ruptl.get_codes()) and each complete local
+    year from pln_ruptl.FIRST_YEAR_OF_PROJECTION (2026) to
+    pln_ruptl.LAST_YEAR_OF_PROJECTION (2034), the forecasted load is
+    scaled to the projected production of the node, then reshaped so
+    that its peak is the projected average node peak load, keeping that
+    energy (utils.time_series.reshape_to_peak):
+        load'(h) = P x (load(h) / max load) ** k
+    The order of the hours, and so the timing of the daily and weekly
+    patterns and of the peak, is kept. The targets are the RUPTL
+    provincial production and average node peak load of the sheet
+    "By_grid_node" (pln_ruptl.read_projected_node_targets).
+
+    The annual energy of the forecast is already the RUPTL production
+    when the data is assembled with the annual electricity demand per
+    capita of retrievals.annual_electricity_demand_per_capita and the
+    same SSP for the population. An error is raised if it differs by
+    more than ENERGY_TOLERANCE, because the annual electricity demand
+    per capita is also a feature of the model: a different value changes
+    the predicted shape, which rescaling the energy does not correct.
+    Within ENERGY_TOLERANCE, the load is scaled to the RUPTL production.
+
+    The other entities and years are not changed. The load before the
+    adjustment is kept in the column "Forecast Load before peak
+    adjustment (MW)".
+
+    Parameters
+    ----------
+    output_dataset : pandas.DataFrame
+        The output dataset, with the group column, "Local year" and
+        "Forecast Load (MW)".
+    group_column : str
+        The column of the entity codes (e.g., "Entity code").
+
+    Returns
+    -------
+    pandas.DataFrame
+        The output dataset, with the adjusted forecast load of the grid
+        nodes of Indonesia.
+
+    Raises
+    ------
+    ValueError
+        If the annual energy of a year differs from the RUPTL production
+        by more than ENERGY_TOLERANCE.
+    """
+    is_idn = output_dataset[group_column].isin(pln_ruptl.get_codes())
+    if not is_idn.any():
+        return output_dataset
+
+    targets = pln_ruptl.read_projected_node_targets()
+    production, peak_loads  = targets["production"],targets['peak_load']
+    _keep_load_before_adjustment(output_dataset)
+
+    keys = output_dataset.loc[is_idn, [group_column, "Local year"]].astype(
+        {"Local year":int}
+    )
+
+    for (code, year),  index in keys.groupby(
+        [group_column, "Local year"]
+    ).groups.items():
+        if year not in production.columns:
+            continue
+
+        hours_in_year = (
+            8784 if pandas.Timestamp(year = year,month = 1, day=1).is_leap_year else 8760
+        )
+
+        if len(index) !=hours_in_year:
+            logging.warning(
+                f"{code} {year}: {len(index)} of {hours_in_year} hours in the "
+                "dataset (partial year), the load is not adjusted to the RUPTL."
+            )
+            continue
+
+        # Compare the forecast's annual electricity vs RUPTL's projected production
+        load = output_dataset.loc[index, "Forecast Load (MW)"]
+        energy = load.sum()/1000
+        target_energy = production.loc[code,  year]
+        if abs(energy / target_energy - 1) > ENERGY_TOLERANCE:
+            raise ValueError(
+                f"{code} {year}: the annual energy of the forecast "
+                f"({energy:,.0f} GWh) differs from the RUPTL production "
+                f"({target_energy:,.0f} GWh) by "
+                f"{energy / target_energy - 1:+.1%}. Check the scenario of the "
+                "annual electricity demand per capita and of the population "
+                "used when assembling the data, and assemble the data again."
+            )
+
+        #Scale the load to the RUPTL's production, then reshape to the peak
+        scaled_load = load * target_energy / energy
+        adjusted_load, exponent = utils.time_series.reshape_to_peak(scaled_load, peak_loads.loc[code, year])
+        output_dataset.loc[index, "Forecast Load (MW)"] = adjusted_load
+        logging.info(
+            f"{code} {year}: load adjusted to the RUPTL, peak "
+            f"{load.max():,.0f} -> {adjusted_load.max():,.0f} MW, energy "
+            f"{energy:,.0f} -> {adjusted_load.sum() / 1000:,.0f} GWh, load "
+            f"factor {load.mean() / load.max():.1%} -> "
+            f"{adjusted_load.mean() / adjusted_load.max():.1%} "
+            f"(exponent {exponent:.3f})."        
+        )            
+    return output_dataset
+
 def run_forecasting(
     model_path: str | None,
     data_path: str | None,
     algorithm: str,
+    scenario_for_peak_load_sgp: str | None = None,
+    adjust_load_to_pdp8: bool = True,
+    adjust_load_to_ruptl: bool = True,
 ) -> None:
     """
     Run the model forecasting process.
@@ -190,12 +588,26 @@ def run_forecasting(
         in the default directory will be used.
     algorithm : str
         The machine learning algorithm to use for validation.
+    scenario_for_peak_load_sgp : str | None, optional
+        The EMA scenario (BASE or UPPER) of the projected peak load of
+        Singapore. If None, the peak load is not adjusted.
+    adjust_load_to_pdp8 : bool, optional
+        Whether to reshape the load of Vietnam and its regions to the
+        Pmax, Pmin and generation of the PDP VIII in 2026 - 2045.
+    adjust_load_to_ruptl : bool, optional
+        Whether to reshape the load of the grid nodes of Indonesia to the
+        production and average node peak load of the RUPTL in
+        2026 - 2034.
 
     Raises
     ------
     ValueError
-        If an unsupported algorithm is specified or if there is a
-        mismatch between model features and data features.
+        If an unsupported algorithm is specified, if there is a
+        mismatch between model features and data features, if the
+        scenario of the peak load is not the scenario of the annual
+        demand of Singapore, or if the annual energy of Vietnam or of the
+        grid nodes of Indonesia differs from the PDP VIII or RUPTL
+        projection by more than ENERGY_TOLERANCE.
     """
     logging.info("Starting model validation process.")
 
@@ -260,6 +672,24 @@ def run_forecasting(
         normalized_predictions,
     )
 
+    # Adjust the peak load of Singapore to the EMA projection.
+    if scenario_for_peak_load_sgp:
+        output_dataset = _adjust_peak_load_to_ema(
+            output_dataset, prepared_dataset["group"].name, scenario_for_peak_load_sgp
+        )
+
+    # Adjust the load of Vietnam and its regions to the PDP VIII.
+    if adjust_load_to_pdp8:
+        output_dataset = _adjust_load_to_pdp8(
+            output_dataset, prepared_dataset["group"].name
+        )
+
+    # Adjust the load of the grid nodes of Indonesia to the RUPTL.
+    if adjust_load_to_ruptl:
+        output_dataset = _adjust_load_to_ruptl(
+            output_dataset, prepared_dataset["group"].name
+        )
+
     # Save the output dataset.
     utils.ml.save_results(
         "forecasts",
@@ -285,4 +715,7 @@ if __name__ == "__main__":
         config.model_path,
         config.data_path,
         ml_config.algorithm,
+        config.scenario_for_peak_load_sgp,
+        config.adjust_load_to_pdp8,
+        config.adjust_load_to_ruptl
     )

@@ -70,6 +70,8 @@ COLUMNS_OF_CODES = {
     "THA_SOU": "THA-SOU (GWh)",
 }
 
+FIRST_YEAR_OF_PROJECTION = 2026
+LAST_YEAR_OF_PROJECTION = 2037
 
 def get_codes() -> list[str]:
     """

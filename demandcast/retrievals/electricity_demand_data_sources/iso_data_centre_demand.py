@@ -64,7 +64,7 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime, tzinfo
+from datetime import datetime, tzinfo, date
 
 import holidays
 import matplotlib.pyplot as plt
@@ -80,11 +80,6 @@ sys.path.insert(0, DEMANDCAST_DIRECTORY)
 
 import utils.entities  # noqa: E402
 from retrievals.socio_economic_data_sources import dc_scenarios  # noqa: E402
-
-# Define the first and last day of the profile (DD-MM-YYYY, inclusive).
-START_DATE = "01-01-2025"
-END_DATE = "31-12-2025"
-DATE_FORMAT = "%d-%m-%Y"
 
 # Define the weight of the UKPN shape of each data centre type (e.g.,
 # most data centres in the Philippines are co-located sites).
@@ -111,9 +106,14 @@ HOLIDAY_SUBDIVISIONS: dict[str, str] = {}
 # - YEAR: 2026 (existing capacity) or 2030 (only the capacity added by
 #   2030, without the existing capacity).
 # - COUNTRY: PHL, IDN, MYS, SGP, THA, or VNM.
-SCENARIO = "Suitable sites"
+SCENARIO = "Low"
 YEAR = 2030
 COUNTRY = "SGP"
+
+# Define the first and last day of the profile (DD-MM-YYYY, inclusive).
+START_DATE = str(date(2025, 1, 1))
+END_DATE = str(date(2025, 12, 31))
+DATE_FORMAT = "%Y-%m-%d"
 
 # Define the countries or subdivisions (demandcast codes, e.g., PHL_LU)
 # and the commissioned IT capacity of their data centres (MW): one
@@ -600,4 +600,4 @@ if __name__ == "__main__":
     # Build the profiles of the capacity added by 2030 for all scenarios,
     # countries, and grid nodes. Use run() instead to build only the
     # profiles of SCENARIO, YEAR, and COUNTRY defined above.
-    run_all(year=2030)
+    run_all(year=YEAR)

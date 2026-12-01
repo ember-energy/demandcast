@@ -13,6 +13,7 @@ Description:
 import datetime
 import logging
 
+import numpy
 import pandas
 
 
@@ -336,3 +337,133 @@ def clean_data(
     time_series = time_series.sort_index()
 
     return time_series
+
+
+def solve_exponent(shape: numpy.ndarray, load_factor: float) -> float:
+    """
+    Find the exponent k so that the load factor of shape**k is the target.
+
+    The shape is normalised by its peak (maximum of 1), so shape**k
+    keeps its peak of 1 for any k, and its mean (the load factor)
+    decreases when k increases.
+
+    Parameters
+    ----------
+    shape : numpy.ndarray
+        The hourly load shape, in per unit of its peak.
+    load_factor : float
+        The target load factor, between 0 and 1.
+
+    Returns
+    -------
+    float
+        The exponent k.
+
+    Raises
+    ------
+    ValueError
+        If the target load factor cannot be reached.
+    """
+    lower, upper = 1e-3, 100.0
+    if not (shape**upper).mean() < load_factor < (shape**lower).mean():
+        raise ValueError(f"The load factor {load_factor} cannot be reached.")
+
+    # Bisect on the logarithm of k.
+    for _ in range(200):
+        middle = (lower * upper) ** 0.5
+        if (shape**middle).mean() > load_factor:
+            lower = middle
+        else:
+            upper = middle
+    return (lower * upper) ** 0.5
+
+
+def reshape_to_peak(load: pandas.Series, peak: float) -> tuple[pandas.Series, float]:
+    """
+    Reshape a load profile to a target peak, keeping its energy.
+
+    The load is divided by its peak and raised to the power k, and
+    multiplied by the target peak:
+        reshaped(h) = peak x (load(h) / max load) ** k
+    The peak hour stays at 1 for any k, so the reshaped peak is exactly
+    the target peak. k is chosen so that the energy (sum over the time
+    steps) is unchanged: k > 1 makes the profile peakier (higher target
+    peak), k < 1 flatter (lower target peak). The order of the time
+    steps, and so the timing of the daily and weekly patterns and of the
+    peak, is kept.
+
+    Parameters
+    ----------
+    load : pandas.Series
+        The load profile (e.g., hourly MW), all positive.
+    peak : float
+        The target peak, in the unit of the load.
+
+    Returns
+    -------
+    tuple[pandas.Series, float]
+        The reshaped load, with the same index, and the exponent k.
+
+    Raises
+    ------
+    ValueError
+        If the target peak cannot be reached with the same energy (the
+        target peak must be above the average load).
+    """
+    shape = load.to_numpy(dtype=float) / load.max()
+    load_factor = load.mean() / peak
+    exponent = solve_exponent(shape, load_factor)
+    return pandas.Series(peak * shape**exponent, index=load.index), exponent
+
+
+def reshape_to_peak_and_minimum(
+    load: pandas.Series, peak: float, minimum: float, mean: float
+) -> tuple[pandas.Series, float]:
+    """
+    Reshape a load profile to a target peak, minimum and mean.
+
+    The load is normalised between its minimum (0) and its peak (1),
+    raised to the power k, and rescaled between the target minimum and
+    the target peak:
+        s(h) = (load(h) - min load) / (max load - min load)
+        reshaped(h) = minimum + (peak - minimum) x s(h) ** k
+    The peak and minimum hours stay at 1 and 0 for any k, so the
+    reshaped peak and minimum are exactly the targets. k is chosen so
+    that the mean of the reshaped load is the target mean (i.e., the
+    energy is the target energy). The order of the time steps, and so the
+    timing of the daily and weekly patterns, of the peak and of the
+    minimum, is kept.
+
+    Parameters
+    ----------
+    load : pandas.Series
+        The load profile (e.g., hourly MW), not constant.
+    peak : float
+        The target peak, in the unit of the load.
+    minimum : float
+        The target minimum, in the unit of the load.
+    mean : float
+        The target mean, in the unit of the load (e.g., annual energy in
+        MWh divided by the number of hours).
+
+    Returns
+    -------
+    tuple[pandas.Series, float]
+        The reshaped load, with the same index, and the exponent k.
+
+    Raises
+    ------
+    ValueError
+        If the targets are not consistent (minimum < mean < peak) or if
+        the target mean cannot be reached.
+    """
+    if not minimum < mean < peak:
+        raise ValueError(
+            f"The target minimum ({minimum:,.1f}), mean ({mean:,.1f}) and "
+            f"peak ({peak:,.1f}) must be in increasing order."
+        )
+    values = load.to_numpy(dtype=float)
+    shape = (values - values.min()) / (values.max() - values.min())
+    exponent = solve_exponent(shape, (mean - minimum) / (peak - minimum))
+    reshaped = minimum + (peak - minimum) * shape**exponent
+    return pandas.Series(reshaped, index=load.index), exponent

@@ -1,5 +1,7 @@
 # Data retrieval and projection methodology
 
+**Last updated: 1 December 2026** (see [Version history](#13-version-history))
+
 This note explains how DemandCast retrieves historical data and builds
 future projections for each input variable. For each variable, it
 describes the **default method** used for all countries, and then the
@@ -9,8 +11,8 @@ and Indonesia (`IDN`).
 
 More detail on the Philippines and on data centres is in:
 
-- [README_PHL_subnational.md](..docs/README_PHL_subnational.md)
-- [README_data_centre_demand.md](..docs/README_data_centre_demand.md)
+- [README_PHL_subnational.md](README_PHL_subnational.md)
+- [README_data_centre_demand.md](README_data_centre_demand.md)
 
 ## Contents
 
@@ -26,6 +28,7 @@ More detail on the Philippines and on data centres is in:
 10. [Scenarios and how to combine them](#10-scenarios-and-how-to-combine-them)
 11. [Summary by country](#11-summary-by-country)
 12. [Known limitations](#12-known-limitations)
+13. [Version history](#13-version-history)
 
 ---
 
@@ -46,12 +49,40 @@ retrieve.py  →  assemble.py  →  train.py  →  forecast.py
 3. **Train** an XGBoost model to predict the hourly load as a
    **fraction of the annual total** (`Load (fraction of annual total)`).
    The features are listed in [`config/ml_config.yaml`](../config/ml_config.yaml).
-4. **Forecast** the hourly fractions, normalise them so that each local
-   year sums to 1, and scale them to MW:
+4. **Forecast** the hourly fractions, normalise them so that each entity
+   sums to 1 over each complete local year (or to the share of the
+   hours of the year that are in the data, for a partial year, as for
+   the training target), and scale them to MW:
 
 ```
 load (MW) = fraction × annual electricity demand per capita (kWh) × population / 1000
 ```
+
+5. **Adjust to the official projections** (`config/forecast_config.yaml`).
+   For `SGP`, `VNM` and `IDN`, the forecasted load of each complete
+   local year in the projection horizon is reshaped to the peak (and,
+   for `VNM`, the minimum) of the national plan, with the annual energy
+   of the plan. The order of the hours, and so the timing of the peak
+   and of the daily and weekly patterns, is kept:
+
+   | Country | Config key | Targets | Years | Method | Section |
+   |---|---|---|---|---|---|
+   | `SGP` | `scenario_for_peak_load_sgp` (`BASE`/`UPPER`, or `null` for none) | EMA peak; energy kept | 2026–2034 | `reshape_to_peak` | 5.4 |
+   | `VNM` and regions | `adjust_load_to_pdp8` | PDP VIII Pmax, Pmin and produced electricity | 2026–2045 | `reshape_to_peak_and_minimum` | 5.8 |
+   | `IDN` grid nodes | `adjust_load_to_ruptl` | RUPTL average node peak and production | 2026–2034 | scaled to the production, then `reshape_to_peak` | 5.7 |
+
+   The annual energy of the forecast must already be the plan value,
+   which is the case when the data is assembled with the plan-based
+   demand per capita and the same SSP for the population (Section 10).
+   Otherwise, `forecast.py` **stops with an error** (difference above
+   0.05% for `SGP`, 1% for `VNM` and `IDN`). Annual demand per capita is
+   also a feature of the model, so a wrong value changes the predicted
+   shape, which rescaling the energy afterwards would not correct.
+
+   The output keeps each step: `Raw forecast load fraction (%)` (model
+   output), `Normalized forecast load fraction (%)`, `Forecast Load
+   before peak adjustment (MW)` (when an adjustment is applied) and
+   `Forecast Load (MW)` (final results).
 
 So the model sets **the shape** of the load profile, and two variables
 set **the total energy**:
@@ -66,7 +97,8 @@ set **the total energy**:
 | Calendar and holidays | Features |
 
 Any error in annual demand per capita or population carries straight
-into the level of the forecast.
+into the level of the forecast, except where the forecast is adjusted
+to an official projection (step 5), which then stops with an error.
 
 ---
 
@@ -88,22 +120,32 @@ the shape of the profile from it.
 
 ### 2.2 Country-specific sources
 
-| Code | Source | Module | Coverage | Method |
-|---|---|---|---|---|
-| `PHL`, `PHL_LU`, `PHL_VI`, `PHL_MI` | National Grid Corporation of the Philippines (NGCP) | [`ngcp.py`](../retrievals/electricity_demand_data_sources/ngcp.py) | 2013 – 2025 | Measured demand of each grid. `PHL` is the sum of the three grids. |
-| `SGP` | Energy Market Authority (EMA) | [`ema.py`](../retrievals/electricity_demand_data_sources/ema.py) | 6 Jan 2014 – today, half-hourly | Measured system demand, downloaded in one-week requests. |
-| `THA` | Electricity Generating Authority of Thailand (EGAT) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | Measured national demand from the EGAT API. |
-| `THA_CEN`, `THA_NOR`, `THA_NEA`, `THA_SOU` | EGAT (derived) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | National demand × regional share (see below). |
-| `MYS`, `MYS_PEN` | Grid System Operator (GSO) | [`gso.py`](../retrievals/electricity_demand_data_sources/gso.py) | Sep 2016 – today, 10-minute | Measured demand of **Peninsular Malaysia only**. |
-| `MYS_SAB`, `MYS_SAR` | DOSM eStatistik + GSO (synthetic) | [`estatistik.py`](../retrievals/electricity_demand_data_sources/estatistik.py) | Monthly totals | Peninsular shape × monthly consumption (see below). |
-| `VNM`, `VNM_NOR`, `VNM_CEN`, `VNM_SOU` | National Power System and Market Operator (NSMO) | [`nsmo.py`](../retrievals/electricity_demand_data_sources/nsmo.py) | Sep 2022 – Dec 2025, half-hourly | Measured demand of each region, from monthly files downloaded manually. |
-| `IDN` and 8 grid nodes | 2017 Indonesian load shapes + PLN/HEESI statistics, and RUPTL for 2025 (synthetic) | [`esdm.py`](../retrievals/electricity_demand_data_sources/esdm.py) | 2017 – 2025, hourly | 2017–2024: 2017 node shapes fitted to the national peak load and on-grid generation, split into nodes by energy share. 2025: each node fitted to its own RUPTL production and peak load, from the power balance (default) or the provincial data (see below). |
+Type of profile:
 
-#### Philippines regions (NGCP)
+- **Real data**: demand measured and published at this resolution for
+  the entity itself.
+- **Derived from real data**: measured demand of the same system,
+  split or summed into the entity (e.g., national demand × regional
+  shares).
+- **Synthetic**: a load shape from another year or region, fitted to
+  annual or monthly statistics of the entity.
+
+| Code | Source | Module | Coverage | Type of profile | Method |
+|---|---|---|---|---|---|
+| `PHL`, `PHL_LU`, `PHL_VI`, `PHL_MI` | National Grid Corporation of the Philippines (NGCP) | [`ngcp.py`](../retrievals/electricity_demand_data_sources/ngcp.py) | 2013 – 2025 | Real data (`PHL`: derived from real data, sum of the grids) | Measured demand of each grid. `PHL` is the sum of the three grids. |
+| `SGP` | Energy Market Authority (EMA) | [`ema.py`](../retrievals/electricity_demand_data_sources/ema.py) | 6 Jan 2014 – today, half-hourly | Real data | Measured system demand, downloaded in one-week requests. |
+| `THA` | Electricity Generating Authority of Thailand (EGAT) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | Real data | Measured national demand from the EGAT API. |
+| `THA_CEN`, `THA_NOR`, `THA_NEA`, `THA_SOU` | EGAT (derived) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | Derived from real data | National demand × regional share (see below). |
+| `MYS`, `MYS_PEN` | Grid System Operator (GSO) | [`gso.py`](../retrievals/electricity_demand_data_sources/gso.py) | Sep 2016 – today, 10-minute | Real data | Measured demand of **Peninsular Malaysia only**. |
+| `MYS_SAB`, `MYS_SAR` | DOSM eStatistik + GSO (synthetic) | [`estatistik.py`](../retrievals/electricity_demand_data_sources/estatistik.py) | Monthly totals | Synthetic | Peninsular shape × monthly consumption (see below). |
+| `VNM`, `VNM_NOR`, `VNM_CEN`, `VNM_SOU` | National Power System and Market Operator (NSMO) | [`nsmo.py`](../retrievals/electricity_demand_data_sources/nsmo.py) | Sep 2022 – Dec 2025, half-hourly | Real data (missing months filled by backcasting) | Measured demand of each region, from monthly files downloaded manually. |
+| `IDN` and 8 grid nodes | 2017 Indonesian load shapes + PLN/HEESI statistics, and RUPTL for 2025 (synthetic) | [`esdm.py`](../retrievals/electricity_demand_data_sources/esdm.py) | 2017 – 2025, hourly | Synthetic | 2017–2024: 2017 node shapes fitted to the national peak load and on-grid generation, split into nodes by energy share. 2025: each node fitted to its own RUPTL production and peak load, from the RUPTL provincial data (see below). |
+
+#### Philippines and its regions (NGCP)
 
 NGCP publishes the hourly demand profile of the national ("PHL") and three main grids: Luzon ("PHL_LU"), Visayas ("PHL_VI") or Mindanao ("PHL_MI"). The data is downloadable from Jan 1 2013 to today's date. 
 
-#### Thailand regions (EGAT)
+#### Thailand and its regions (EGAT)
 
 EGAT publishes only the national hourly demand. The regional demand is:
 
@@ -141,7 +183,7 @@ The 2025 shares are used in two places (Section 5.5):
 2. to **split the historical national demand** of Ember into the
    regions, with the same 2025 share for every historical year.
    
-#### Malaysia 
+#### Malaysia and its regions
 ##### Malaysian Peninsular (GSO)
 
 GSO publishes the 10-minute demand profile of the Malaysian Peninsular ("MYS_PEN"). The data is downloadable from 2020-01-01 to today's date. The hourly demand profile is resampled.  
@@ -187,9 +229,8 @@ statistics of each year, 2017–2025. The inputs are in
 | Net production by node | `Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx`, tab `Grid_Node_Netto_GWh`, block A (Statistik PLN net production minus energy received from other PLN units, counted once) | Base profiles and split of the energy between nodes |
 | National on-grid generation | ESDM Handbook of Energy & Economic Statistics of Indonesia 2025 (HEESI 2025), section 6.4.2A | Annual energy of `IDN`, 2017–2024 |
 | National peak load | HEESI 2025, section 6.4.6; Statistik PLN, Table 1, for 2018, 2020, 2022 | Annual peak of `IDN`, 2017–2024 |
-| Production, load factor and average peak load by node (option "Using power balance", default) | `RUPTL_2025-2034_Grid_System_Power_Balance_nodes.xlsx`, tab `By_grid_node` (RUPTL 2025–2034 power balance of the main grid systems, Chapter V.5.7, scenario RE Base; read by [`pln_ruptl.py`](../retrievals/socio_economic_data_sources/pln_ruptl.py)) | Annual energy and peak of each node but `IDN_BTM`, 2025 |
-| Production, load factor and average peak load by node (option "Using provincial data") | `RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`, tab `By_grid_node` (RUPTL 2025–2034 provincial tables) | Annual energy and peak of each node, 2025; Kepulauan Riau in `IDN_BTM` only |
-| PT PLN Batam energy consumption and peak load | `Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025_1.xlsx`, tabs `Grid_Node_Energy_GWh` and `Grid_Node_Peak_MW` (Statistik PLN 2025) | Batam in `IDN_BTM`, 2025, power-balance option |
+| Production, load factor and average peak load by node | `RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`, tab `By_grid_node` (RUPTL 2025–2034 provincial tables; read by [`pln_ruptl.py`](../retrievals/socio_economic_data_sources/pln_ruptl.py)) | Annual energy and peak of each node, 2025; Kepulauan Riau without Batam in `IDN_BTM` |
+| PT PLN Batam net production | `Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx`, tab `Grid_Node_Netto_GWh`, block A (Statistik PLN 2025) | Batam added to `IDN_BTM`, 2025 |
 
 ##### Hourly profile development for historical years:
 
@@ -219,13 +260,18 @@ statistics of each year, 2017–2025. The inputs are in
    production (`Grid_Node_Netto_GWh`, block A):
    `base_node(h) = E_node × shape(h) / Σ shape`. The base
    profile of `IDN` is the sum of the nodes (load factor ≈ 78%).
-4. **National target (2017–2024).** The peak load `P` and on-grid
-   generation `E` set the target load factor `LF = E / (P × hours)`. The base `IDN`
+4. **National target (2017–2024).** The base `IDN`
    profile is divided by its peak and raised to a power `k`:
 
    ```
    IDN(h) = P × (base_IDN(h) / max base_IDN) ^ k
    ```
+    Integrating `IDN(h)` = `E`, dividing both side for `P * T_year`(where `T_year = N_intervals * deltaT`, `N_intervals` = 8760 and `deltat` = 1h), we have:
+
+    ```
+    1/8760 * sum((base_IDN(h) / max base_IDN)) ^ k = LF_target
+    ```
+    where `LF_target = E / (P × hours)`, `P` and `E` are respectively peak load and total on-grid generation from HEESI 2025.  
 
    The peak hour equals 1, and 1 to any power is 1, so the peak is
    exactly `P`. The other hours move: `k > 1` lowers them (peakier
@@ -263,52 +309,19 @@ statistics of each year, 2017–2025. The inputs are in
 
   so that the node's peak is exactly `P_node` and its energy `E_node`.
 
-  There are two options for `P_node` and `E_node`: *Using power balance* and *Using provincial demand*. 
-  For DC studies, we choose *Using power balance* as default because we need to account for annual generation including losses and self-use. 
-
-  *Option "Using power balance"* (`"power_balance"`, default). The
-  targets are the RUPTL power-balance demand of the **main grid systems**
-  (Chapter V.5.7), summed by node in the `By_grid_node` tab of
-  `RUPTL_2025-2034_Grid_System_Power_Balance_nodes.xlsx` (scenario RE
-  Base and ARED are the same in 2025). The node load factor is the
-  production-weighted average of the published system load factors.
-  
-  `IDN_BTM` has no power-balance table (the Batam / Riau Islands system
-  is not covered), so it is built from two parts, whose productions and
-  peaks are added:
-
-- **Kepulauan Riau without Batam island**: production and average peak
-  load of the RUPTL provincial file (1,171 GWh, 189 MW);
-- **PT PLN Batam**: energy consumption and peak load of Statistik PLN
-  2025 (`Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025_1.xlsx`,
-  4,201 GWh, 858 MW).
-
-The summary for 2025 demand profiles (Using power balance) is:
-| Node | Production (GWh) | Load factor | Peak (MW) | `k_node` | 
-|---|---|---|---|---|
-| `IDN_JAW` | 251,145 | 81.8% | 35,048 | 0.86 | 
-| `IDN_SUM` | 53,083 | 73.9% | 8,200 | 1.17 | 
-| `IDN_KAL` | 17,965 | 73.9% | 2,773 | 0.88 | 
-| `IDN_SUL` | 19,839 | 71.8% | 3,156 | 1.21 | 
-| `IDN_BTM` (Kepulauan Riau + PT PLN Batam) | 5,372 | 58.6% | 1,047 | 1.37 | 
-| `IDN_NUS` | 3,119 | 72.0% | 494 | 0.83 |
-| `IDN_MAL` | 659 | 73.1% | 103 | 0.79 | 
-| `IDN_PAP` | 1,872 | 72.4% | 295 | 0.82 | 
-| **`IDN`** (sum) | **353,054** | **79.3%** | **50,809** (sum of node peaks 51,118) |
-
-  *Option "Using provincial data"* (`"provincial"`). The targets are the
-  UPTL provincial demand tables, summed by node in the `By_grid_node`
-  tab of `RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`. The node load
-  factor is the production-weighted average of the provincial load
-  factors implied by the RUPTL production and peaks. The RUPTL row of
-  `IDN_BTM` is **PLN Kepulauan Riau without Batam island**: Batam is
-  supplied by PT PLN Batam, which is not in the RUPTL. With
-  `ADD_BATAM_TO_BTM = True`, PT PLN Batam is added to `IDN_BTM`, so that
-  it covers the whole of Kepulauan Riau in 2025:
+  The targets are the RUPTL provincial demand tables, summed by node in
+  the `By_grid_node` tab of `RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`
+  (`get_ruptl_node_targets` in `esdm.py`). The node load factor is the
+  production-weighted average of the provincial load factors implied by
+  the RUPTL production and peaks. The RUPTL row of `IDN_BTM` is **PLN
+  Kepulauan Riau without Batam island**: Batam is supplied by PT PLN
+  Batam, which is not in the RUPTL. With `ADD_BATAM_TO_BTM = True`, PT
+  PLN Batam is added to `IDN_BTM`, so that it covers the whole of
+  Kepulauan Riau in 2025:
 
 - **Production**: RUPTL Kepulauan Riau (1,171 GWh) + PT PLN Batam, whose
-  production is its PLN energy consumption in 2025 (4,201 GWh) × the
-  RUPTL production / sales ratio of Indonesia (1.079) = 4,533 GWh.
+  production is its PLN net production in 2025 (`Grid_Node_Netto_GWh`,
+  block A, 5,015 GWh) = 6,186 GWh.
 - **Load factor**: that of Kepulauan Riau in the RUPTL (70.7%), for both
   parts.
 - **Peak**: production × 1000 / (load factor × 8,760), as in the sheet.
@@ -317,24 +330,24 @@ All the other nodes, including `IDN_SUM`, are the RUPTL rows as they
 are. With `ADD_BATAM_TO_BTM = False`, `IDN_BTM` is the RUPTL row only
 (1,171 GWh, 189 MW, without Batam island).
 
-The summary for 2025 demand profiles (Using provincial demand) is:
+The summary for the 2025 demand profiles is:
 | Node | Production (GWh) | Load factor | Peak (MW) | `k_node` |
 |---|---|---|---|---|
 | `IDN_JAW` | 241,435 | 81.7% | 33,733 | 0.87 |
 | `IDN_SUM` | 56,212 | 71.3% | 8,997 | 1.31 |
 | `IDN_KAL` | 18,899 | 72.4% | 2,979 | 0.94 |
 | `IDN_SUL` | 20,542 | 71.7% | 3,269 | 1.21 |
-| `IDN_BTM` (Kepulauan Riau incl. PT PLN Batam) | 5,704 | 70.7% | 921 | 0.88 |
+| `IDN_BTM` (Kepulauan Riau incl. PT PLN Batam) | 6,186 | 70.7% | 998 | 0.88 |
 | `IDN_NUS` | 5,264 | 73.3% | 819 | 0.78 |
 | `IDN_MAL` | 2,379 | 72.9% | 373 | 0.80 |
 | `IDN_PAP` | 2,669 | 68.7% | 444 | 0.95 |
-| **`IDN`** (sum) | **353,104** | **78.7%** | **51,207** (sum of node peaks 51,535) | – |
+| **`IDN`** (sum) | **353,586** | **78.7%** | **51,279** (sum of node peaks 51,612) | – |
 
 Choice of targets:
 
 - **On-grid generation** (2017 - 2024) : the "Total On Grid" of HEESI section 6.4.2A
   (PLN production + PLN purchases from captive power and IPP). 
-- **On-grid generation** (2025): RUPTL (2025 - 2034), depending on *Using power balance* or *Using provincial demand*.
+- **On-grid generation** (2025): RUPTL provincial production (2025 - 2034).
 - **Peak load** (2017 - 2024): HEESI section 6.4.8 values, except in 2018, 2020
   and 2022, where the HEESI peak and load factor do not match the
   on-grid generation (by −5.7%, +4.2% and +2.4%). The Statistik PLN
@@ -355,33 +368,16 @@ Data caveats:
   2017–2024:
   - **Energy basis.** The RUPTL provincial production is mainly sales
     plus distribution losses, about 4% below the RUPTL system
-    production in Jawa-Bali (closer to generation). The power-balance
-    production is the system production (closer to generation) but
-    covers the main grid systems only. `IDN` is 353.1 TWh in 2025 in
-    both options (with Batam), against 343.9 TWh (HEESI on-grid
-    generation) in 2024.
-  - **Peak and shape.** The 2025 national peak (50.8 GW with the power
-    balance, 51.2 GW with the provincial data) is much lower than the
-    2023–2024 HEESI peaks (58.3 and 61.3 GW), and the 2025 curve much
-    flatter (load factor 79.3% / 78.7% against 64.1% in 2024).
+    production in Jawa-Bali (closer to generation). `IDN` is 353.6 TWh
+    in 2025 (with Batam), against 343.9 TWh (HEESI on-grid generation)
+    in 2024.
+  - **Peak and shape.** The 2025 national peak (51.3 GW) is much lower
+    than the 2023–2024 HEESI peaks (58.3 and 61.3 GW), and the 2025
+    curve much flatter (load factor 78.7% against 64.1% in 2024).
   - **Peak definition.** The RUPTL average node peaks do not model the
-    coincidence between provinces or systems (they are at or slightly
-    below the sum of their peaks), so the 2025 node peaks may be
-    slightly high. The published system load factors of the power
-    balance are not on one basis: net peak in most systems, gross peak
-    in Jawa-Bali, Lombok and Timor.
-- **Power balance covers the main grid systems only.** Smaller isolated
-  systems are not included, so the eastern nodes are much lower than
-  with the provincial data: `IDN_MAL` 659 GWh against 2,379 GWh,
-  `IDN_NUS` 3,119 against 5,264, `IDN_PAP` 1,872 against 2,669 (the
-  Timor alternative case with PLTU Kupang Baru is excluded from
-  `IDN_NUS`). `IDN_JAW` is higher (251,145 against 241,435 GWh).
-- **`IDN_BTM` in the power-balance option mixes bases**: PT PLN Batam
-  is energy consumption (Statistik PLN has no production by unit in
-  this file), Kepulauan Riau is RUPTL production, and the node peak is
-  the sum of the two non-coincident peaks (load factor 58.6%, lower
-  than the 70.7% of Kepulauan Riau and the 67.1% published for PT PLN
-  Batam).
+    coincidence between provinces (they are at or slightly below the
+    sum of the provincial peaks), so the 2025 node peaks may be
+    slightly high.
 - **Node definitions of `IDN_BTM` and `IDN_SUM` change in 2025.** In
   2017–2024 (`Grid_Node_Netto_GWh`), `IDN_BTM` is PT PLN Batam only,
   and Kepulauan Riau outside Batam is in `IDN_SUM` (it is part of the
@@ -389,13 +385,11 @@ Data caveats:
   balance). In 2025, `IDN_BTM` is the whole of Kepulauan Riau and
   `IDN_SUM` excludes it, as in the RUPTL. About 1.2 TWh (2% of
   `IDN_SUM`, 21% of `IDN_BTM`) moves from `IDN_SUM` to `IDN_BTM`
-  between 2024 and 2025, so `IDN_BTM` jumps (4.1 TWh and 787 MW in
-  2024; 5.4 TWh and 1,047 MW in 2025 with the power balance, 5.7 TWh
-  and 921 MW with the provincial data).
-- **PT PLN Batam in 2025 is not a RUPTL value**: Statistik PLN energy
-  consumption and peak (power balance), or PLN energy consumption × the
-  national RUPTL production / sales ratio with the Kepulauan Riau load
-  factor (provincial data).
+  between 2024 and 2025, so `IDN_BTM` jumps (4.5 TWh in 2024; 6.2 TWh
+  and 998 MW in 2025).
+- **PT PLN Batam in 2025 is not a RUPTL value**: its Statistik PLN net
+  production (`Grid_Node_Netto_GWh`, block A), with the Kepulauan Riau
+  load factor of the RUPTL.
 
 Future improvements:
 
@@ -454,8 +448,15 @@ so each year uses the closest gridded year, and **years after 2020 use
 the 2020 shares**. Because only the shares come from the gridded data,
 the subdivisions always add up to the national total.
 
-This default is used for the subdivisions of **Malaysia, Viet Nam and
-Indonesia**, and for **Singapore** (country only).
+This default is used for the subdivisions of **Malaysia and Viet
+Nam**, for **Singapore** (country only) and for the national population
+of **Indonesia**. The grid nodes of Indonesia use the BPS shares
+instead (Section 4.4).
+
+The same method gives the projected population used as denominator of
+the plan-based annual demand per capita (e.g., PDP VIII for Viet Nam,
+`population.get_future_population`), so that demand per capita ×
+population gives back the plan value when the same SSP is used.
 
 ### 4.2 Philippines
 
@@ -488,6 +489,32 @@ With the default setting, the NSO is used **only to split** the
 national population, so there is no step in the national series. Set
 `USE_NSO_NATIONAL_TOTAL = True` to use the NSO national total in
 2012–2025 instead.
+
+### 4.4 Indonesia
+
+Source: [BPS-Statistics Indonesia](https://www.bps.go.id), population
+of the 34 provinces aggregated into the grid nodes as in
+[`shapes/esdm.py`](../shapes/esdm.py),
+[`bps_indonesia.py`](../retrievals/socio_economic_data_sources/bps_indonesia.py):
+
+- 2015–2019: BPS Web API, var 1886 (Indonesia Population Projection
+  2015–2045, based on SUPAS 2015). Requires `BPS_API_KEY` in
+  `demandcast/.env`.
+- 2020–2050: Indonesia Population Projection 2020–2050 (2020 Census,
+  trend scenario), from
+  `manual_downloads/bps/Indonesia_Population_Projection_by_Province_2020-2050.xlsx`.
+
+| Period | National (`IDN`) | Grid nodes |
+|---|---|---|
+| Before 2015 | World Bank | World Bank × BPS share of 2015 |
+| 2015 – last historical year | World Bank | World Bank × BPS share of the same year |
+| Future, to 2050 | IIASA SSP | IIASA SSP × BPS share of the same year |
+| After 2050 | IIASA SSP | IIASA SSP × BPS share of 2050 |
+
+BPS is used **only to split** the national population, which stays the
+default one, so the nodes add up to `IDN` in every year. Kalimantan
+Utara is in `IDN_KAL`. The two BPS projections have different bases,
+so the shares have a small break between 2019 and 2020.
 
 ---
 
@@ -578,7 +605,8 @@ population used as denominator.
 **Peak load of the forecast.** The same EMA paper gives the
 projected system peak demand, Table 1a (page 4), in GW to one decimal,
 for 2025–2034 and the same two scenarios. With
-`scenario_for_peak_load: BASE` or `UPPER` in `forecast_config.yaml`,
+`scenario_for_peak_load_sgp: BASE` (default in the config) or `UPPER`
+in `forecast_config.yaml`,
 `forecast.py` reshapes the forecasted load of `SGP` in each complete
 local year of 2026–2034 so that its peak is the EMA projected peak,
 keeping its annual energy (`utils.time_series.reshape_to_peak`):
@@ -643,58 +671,136 @@ Default method for the country. Subdivisions use the national value
 > currently available for **2017 – 2025 only**. Other years will be
 > added later.
 
+The annual demand of Indonesia and its grid nodes is an **electricity
+production** (losses included), not a consumption. Its annual total is
+the same as the annual energy of the hourly profiles of
+[`esdm.py`](../retrievals/electricity_demand_data_sources/esdm.py)
+(Section 2.2, the training data) and as the RUPTL projection, so the
+forecast and the training data are on the same basis.
+
 | | National (`IDN`) | Grid nodes |
 |---|---|---|
-| Historical, 2017–2025 | Sum of the PLN node energy consumption / World Bank population | PLN energy consumption of the node / node population (World Bank × BPS share) |
+| Historical, 2017–2024 | HEESI on-grid generation / World Bank population | HEESI on-grid generation × the node's share in the PLN node net production / node population (World Bank × BPS share, Section 4.4) |
+| Historical, 2025 | RUPTL production of Indonesia (sum of the nodes) / World Bank population | RUPTL production of the node (2025 targets of `esdm.py`, `IDN_BTM` with PT PLN Batam) / node population |
 | Historical, other years | Not available yet | Not available yet |
-| Future, 2026–2034 | RUPTL sales of Indonesia (sum of the nodes) / projected population | RUPTL sales of the node / projected node population (`IDN_BTM` adjusted until 2030, see below) |
+| Future, 2026–2034 | RUPTL production of Indonesia (sum of the nodes) / projected population | RUPTL production of the node / projected node population (`IDN_BTM` interpolated until 2030, see below) |
 | Future, 2035 onwards | 2034 value × IIASA growth rates | National demand × RUPTL 2034 share of the node / projected node population |
 
-- **PLN energy consumption**: tab `Grid_Node_Energy_GWh` of
-  `manual_downloads/pln/Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx`
-  (Statistik PLN, read by
-  [`esdm.py`](../retrievals/electricity_demand_data_sources/esdm.py)).
-  The nodes add up to the Indonesia total reported by PLN. `IDN_JAW`
-  includes Bali, and `IDN_SUM` includes Kepulauan Riau outside Batam.
-- **RUPTL**
-  ([`pln_ruptl.py`](../retrievals/socio_economic_data_sources/pln_ruptl.py)):
-  "Sales (GWh)" table of tab `By_grid_node` of
+- **HEESI on-grid generation, 2017–2024**: `NATIONAL_TARGETS` in
+  `esdm.py` (HEESI 2025, section 6.4.2A, see Section 2.2). It is split
+  into the nodes by their shares in the PLN net production of the
+  nodes (tab `Grid_Node_Netto_GWh`, block A, of
+  `manual_downloads/pln/Indonesia_PLN_Peak_Energy_LoadFactor_2017-2025.xlsx`),
+  as in the profiles (`get_esdm_node_production` in
+  [`annual_electricity_demand_per_capita.py`](../retrievals/annual_electricity_demand_per_capita.py)).
+  `IDN_JAW` includes Bali, and in 2017–2024 `IDN_SUM` includes
+  Kepulauan Riau outside Batam.
+- **RUPTL production, 2025–2034**
+  ([`pln_ruptl.py`](../retrievals/socio_economic_data_sources/pln_ruptl.py),
+  `read_node_production`): "Production (GWh)" table of tab
+  `By_grid_node` of
   `manual_downloads/pln/RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`
-  (RUPTL 2025–2034 provincial sales summed into the nodes).
+  (RUPTL 2025–2034 provincial values summed into the nodes). 2025 is
+  the node targets of the 2025 profiles (`esdm.get_ruptl_node_targets`),
+  so it follows `ADD_BATAM_TO_BTM`.
 
-> **Why PLN rather than Ember for the historical data?** The RUPTL
-> sales only cover PLN assets. Ember (529 TWh in 2025) also includes
+> **Why production rather than consumption?** The hourly profiles used
+> for training are scaled to production: the HEESI on-grid generation
+> (2017–2024) and the RUPTL production (2025). With the PLN energy
+> consumption (313.6 TWh in 2025), the forecast annual energy was
+> 10–32% below the profiles in the 2025 backcast, depending on the
+> node. Strictly, a demand per capita would be based on consumption,
+> which is about 10% lower than production.
+
+> **Why PLN and HEESI rather than Ember for the historical data?** The
+> RUPTL only covers PLN assets. Ember (529 TWh in 2025) also includes
 > captive and off-grid generation, so switching from Ember in 2025 to
-> the RUPTL in 2026 would create a large drop. The PLN energy
-> consumption (313.6 TWh in 2025) is on the same basis as the RUPTL.
+> the RUPTL in 2026 would create a large drop.
 
-> **Note: step between 2025 and 2026.** The RUPTL sales of
-> 2025 (323.0 TWh) are about 3% higher than the PLN energy consumption
-> of 2025 (313.6 TWh). The national demand therefore rises by **8.4%**
-> from 2025 (PLN, 313.6 TWh) to 2026 (RUPTL, 340.0 TWh), against 5.2% of
-> growth within the RUPTL. The step differs by node:
+> **Note: steps between 2024, 2025 and 2026.** The national demand
+> rises by 2.8% from 2024 (HEESI, 343.9 TWh) to 2025 (RUPTL,
+> 353.6 TWh), and by 5.0% to 2026 (RUPTL, 371.3 TWh). Some nodes jump
+> between 2024 and 2025, because the basis changes (HEESI split by PLN
+> net production, then RUPTL) and because Kepulauan Riau outside Batam
+> moves from `IDN_SUM` to `IDN_BTM` in 2025 (Section 2.2):
 >
-> | Node | 2025, PLN (TWh) | 2026, RUPTL (TWh) | Change |
-> |---|---|---|---|
-> | `IDN_JAW` | 218.5 | 234.7 | +7.4% |
-> | `IDN_SUM` | 49.9 | 52.6 | +5.5% |
-> | `IDN_BTM` | 4.2 | 4.8 | +14.7% |
-> | `IDN_KAL` | 16.3 | 18.4 | +12.7% |
-> | `IDN_SUL` | 16.4 | 20.0 | +22.2% |
-> | `IDN_NUS` | 4.5 | 4.9 | +7.2% |
-> | `IDN_MAL` | 1.6 | 2.2 | +36.4% |
-> | `IDN_PAP` | 2.2 | 2.4 | +10.3% |
+> | Node | 2024 (TWh) | 2025 (TWh) | 2026 (TWh) | 2024–2025 | 2025–2026 |
+> |---|---|---|---|---|---|
+> | `IDN_JAW` | 239.0 | 241.4 | 252.7 | +1.0% | +4.7% |
+> | `IDN_SUM` | 55.9 | 56.2 | 58.3 | +0.6% | +3.8% |
+> | `IDN_BTM` | 4.5 | 6.2 | 6.2 | +36.3% | −0.4% |
+> | `IDN_KAL` | 17.8 | 18.9 | 20.4 | +6.5% | +8.1% |
+> | `IDN_SUL` | 17.6 | 20.5 | 22.6 | +16.5% | +10.1% |
+> | `IDN_NUS` | 4.9 | 5.3 | 5.7 | +7.5% | +7.6% |
+> | `IDN_MAL` | 1.7 | 2.4 | 2.5 | +39.4% | +4.9% |
+> | `IDN_PAP` | 2.4 | 2.7 | 2.8 | +9.3% | +6.1% |
+> | **`IDN`** | **343.9** | **353.6** | **371.3** | **+2.8%** | **+5.0%** |
 >
-> Node values for 2026 include the `IDN_BTM` adjustment below.
-> | **`IDN`** | **313.6** | **340.0** | **+8.4%** |
+> The same steps are in the hourly profiles of `esdm.py`.
 
-- **`IDN_BTM` adjustment**: the RUPTL row of Kepulauan Riau seems to
-  exclude Batam before 2031 (1.1 TWh in 2026, against 4.2 TWh for PLN
-  Batam in 2025, then 5.8 TWh in 2031). Until 2030, the share of
-  `IDN_BTM` in the national RUPTL sales is held at its historical PLN
-  share (about 1.4%), and the other nodes are rescaled so that the
-  national total is unchanged. Set `HOLD_HISTORICAL_BTM_SHARE_UNTIL =
-  None` in `pln_ruptl.py` to use the RUPTL node values as they are.
+- **`IDN_BTM` interpolation**: the RUPTL row of Kepulauan Riau
+  excludes PT PLN Batam before 2031 (1.2 TWh in 2026, against 6.2 TWh
+  for Kepulauan Riau and PT PLN Batam in 2025, then 6.0 TWh in 2031).
+  Until 2030 (`BTM_EXCLUDES_BATAM_UNTIL` in `pln_ruptl.py`), the
+  production of `IDN_BTM` is interpolated linearly between 2025
+  (6,186 GWh) and 2031 (6,039 GWh). The other nodes are the RUPTL
+  values as they are, and the national total is the sum of the nodes.
+  Set `BTM_EXCLUDES_BATAM_UNTIL = None` to use the RUPTL value of
+  `IDN_BTM` as it is.
+
+**Load of the forecast.** With `adjust_load_to_ruptl: true` in
+`forecast_config.yaml` (default), `forecast.py` reshapes the forecasted
+load of each grid node (`IDN_JAW`, `IDN_SUM`, `IDN_BTM`, `IDN_KAL`,
+`IDN_SUL`, `IDN_NUS`, `IDN_MAL`, `IDN_PAP`) in each complete local year
+of 2026–2034 to the RUPTL provincial data (tab `By_grid_node` of
+`RUPTL_2025-2034_Provincial_Demand_1_2.xlsx`, read by
+`pln_ruptl.read_projected_node_targets`). The load is first scaled to
+the RUPTL **production** of the node, then reshaped so that its peak is
+the RUPTL **average node peak load**, keeping that energy
+(`utils.time_series.reshape_to_peak`):
+
+```
+load'(h) = P_RUPTL × (load(h) / max load) ^ k
+```
+
+`k` is chosen so that the annual energy is the RUPTL production; the
+timing of the peak and of the daily and weekly patterns is kept. The
+annual energy of the forecast is already the RUPTL production when the
+data is assembled with the demand per capita above and the same SSP for
+the population. If it differs by more than 1%, `forecast.py` **stops
+with an error** (assemble the data again with consistent scenarios);
+within 1%, the load is scaled exactly to the RUPTL production.
+
+`IDN_BTM` uses the interpolated production above (with PT PLN Batam).
+Until 2030 its peak is that production at the RUPTL load factor of
+Kepulauan Riau (about 1,000 MW), as the RUPTL peak of the row excludes
+Batam (197 MW in 2026); from 2031 the RUPTL peak is used (980 MW).
+
+| Node | 2026 production (GWh) | 2026 peak (MW) | 2034 production (GWh) | 2034 peak (MW) |
+|---|---|---|---|---|
+| `IDN_JAW` | 252,731 | 35,276 | 346,247 | 48,122 |
+| `IDN_SUM` | 58,332 | 9,342 | 88,639 | 13,779 |
+| `IDN_BTM` | 6,162 | 997 | 6,316 | 1,026 |
+| `IDN_KAL` | 20,423 | 3,215 | 32,281 | 5,031 |
+| `IDN_SUL` | 22,624 | 3,640 | 48,411 | 7,755 |
+| `IDN_NUS` | 5,666 | 882 | 9,213 | 1,415 |
+| `IDN_MAL` | 2,497 | 391 | 5,112 | 830 |
+| `IDN_PAP` | 2,831 | 470 | 4,238 | 691 |
+
+Notes:
+
+- 2025 and earlier years are not adjusted (2025 is a training and
+  backcast year), nor are years after 2034 and partial years. The load
+  before the adjustment is kept in the column `Forecast Load before peak
+  adjustment (MW)`.
+- The RUPTL peaks are defined over 8,760 hours. In leap years (2028,
+  2032), the peak and the energy are still matched exactly, so the load
+  factor is about 0.3% lower than the RUPTL value.
+- The RUPTL load factor of `IDN_MAL` drops to 57.2% in 2030 (about 73%
+  in the other years), so its peak jumps that year (715 MW). This comes
+  from the RUPTL provincial data.
+- The RUPTL average node peaks do not model the coincidence between
+  provinces, so the node peaks may be slightly high (see Section 2.2).
 
 Scenarios: the IAMC scenarios, for example `SSP2-Baseline`. The SSP
 also sets the population used as denominator.
@@ -758,8 +864,10 @@ load'(h) = Pmin + (Pmax − Pmin) × s(h) ^ k
 `k` is chosen so that the annual energy is the PDP VIII value; the
 timing of the peak, of the minimum and of the daily and weekly patterns
 is kept. If the annual energy of the forecast differs from the PDP VIII
-value by more than 1% (e.g., a different SSP for the population), a
-warning is logged and the load is still scaled to the PDP VIII value.
+value by more than 1% (e.g., a different SSP for the population),
+`forecast.py` **stops with an error** (assemble the data again with
+consistent scenarios); within 1%, the load is reshaped exactly to the
+PDP VIII value.
 Years outside 2026–2045 and partial years are not adjusted. The load
 before the adjustment is kept in the column `Forecast Load before peak
 adjustment (MW)`.
@@ -834,7 +942,17 @@ Country-specific major holidays (To be updated for other countries):
 | SGP | Chinese New Year (both days and any observed day), plus the eve and the day after, when load is still 7–13% lower than usual |
 | THA | New Year (29 Dec – 3 Jan) and Songkran (12 – 17 Apr), when load drops by 15–35%, against about 10% on a normal Sunday |
 | VNM | Tet and Hung Kings Commemoration Day (see below); the official days off of New Year, Reunification Day, Labour Day and National Day, with their observed (substitute) days (`holidays` package, training and forecasting); the bridge days off ("Day off (substituted from …)") are other holidays |
-| IDN | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it, Christmas (24 - 26 Dec) and New Year (1 - 2 Jan)|
+| IDN | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it (6 days before, 2 days after); Labour Day (1 May) and Lunar New Year (Imlek), on the day itself only (`unextended_names`), when load drops by 20–30%; Christmas (24 – 26 Dec) and New Year (1 – 2 Jan) |
+
+The major holidays named in `MAJOR_HOLIDAYS` are matched on the names
+of the `holidays` package, in the language set for each country
+(`language`: `id` for IDN, `en_SG` for SGP, `en_PH` for PHL, `en_US` for
+VNM). Without it, the `holidays` package takes the language from the
+locale of the environment (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`),
+and the names may not match (e.g., "Eid al-Fitr" instead of "Hari Raya
+Idul Fitri" with `LANG=en_US.UTF-8`). The days before and after
+(`days_before`, `days_after`) extend only the holidays in `names`, not
+their observed days nor the holidays in `unextended_names`.
 
 Tet and the Hung Kings Commemoration Day of `VNM` depend on the target
 use of the assembled data:
@@ -850,7 +968,7 @@ use of the assembled data:
   month has 29 or 30 days) and Hung Kings on lunar 10/3. They are
   converted with
   [`utils/vietnamese_lunar_calendar.py`](../utils/vietnamese_lunar_calendar.py)
-  (Hồ Ngọc Đức's algorithm, new moons computed for UTC+7), which can
+  ([Hồ Ngọc Đức's algorithm](https://www.xemamlich.uhm.vn/calrules.html), new moons computed for UTC+7), which can
   differ by a day from the Chinese calendar (e.g., the Lunar New Year of
   2030 is on 2 February in Viet Nam, against 3 February in China) and
   matches the Lunar New Year and Hung Kings dates of the `holidays`
@@ -866,9 +984,10 @@ years follow the rules of the `holidays` package (fixed dates and
 substitute days), without the bridge days, which are announced each
 year.
 
-Other countries (`MYS`, `IDN` apart from the holidays in
-`MAJOR_HOLIDAYS`) have no or few major holidays defined; all their other
-holidays are "other holidays".
+Other countries (e.g., `MYS`) have no major holidays defined. For all
+countries, the public holidays that are not major are "other holidays"
+(e.g., for `IDN`, Nyepi, Waisak, Idul Adha and Independence Day, unless
+they fall in the Lebaran window, as Nyepi on 29 Mar 2025).
 
 Every entity to be modelled must be listed under `categorical_values`
 → `Entity code` in [`config/ml_config.yaml`](../config/ml_config.yaml).
@@ -886,7 +1005,7 @@ are not features of the model and are not run by `retrieve.py`.
 1. [`ukpn_data_centres.py`](../retrievals/electricity_demand_data_sources/ukpn_data_centres.py)
    downloads the half-hourly utilisation of UK data centres (UK Power
    Networks) and builds normalised weekday and weekend shapes (mean = 1).
-   See [README_data_centre_demand.md](../retrievals/README_data_centre_demand.md).
+   See [README_data_centre_demand.md](README_data_centre_demand.md).
 2. [`iso_data_centre_demand.py`](../retrievals/electricity_demand_data_sources/iso_data_centre_demand.py)
    maps those shapes onto the local calendar of **any** country or
    subdivision (previously only the Philippines):
@@ -894,6 +1013,8 @@ are not features of the model and are not run by `retrieve.py`.
      the weekend shape (`TREAT_HOLIDAYS_AS_WEEKENDS = True`);
    - each hour is matched by local clock hour;
    - the shape weights are `DC_TYPE_WEIGHTS` (default: co-located only);
+   - the profile covers the calendar of 2025 (`START_DATE` and
+     `END_DATE`, 1 January – 31 December 2025);
 3. **Only for ASEAN DC Study**: The profile is scaled to MW with the capacity scenarios of
    [`dc_scenarios.py`](../retrievals/socio_economic_data_sources/dc_scenarios.py),
    read from `DC Demand Scenarios - ASEAN.xlsx`:
@@ -909,9 +1030,14 @@ demand (MW, t) = IT capacity × occupancy × utilisation × PUE × normalised pr
 | Years | `2026`: existing capacity (same in all scenarios). `2030`: **only the capacity added** between 2026 and 2030 are made from the script. To find total 2030 capacity, use 2026 + 2030 values. |
 | Occupancy, utilisation, PUE | From the workbook for each country and scenario (`USE_WORKBOOK_PARAMETERS = True`) |
 
-`run_all()` builds the 2030 added-capacity profiles for all scenarios,
-countries and nodes, skipping nodes without capacity. `run()` builds
-only `SCENARIO`, `YEAR` and `COUNTRY`.
+`run_all()` builds the profiles of `YEAR` (2030: added capacity) for
+all scenarios, countries and nodes, skipping nodes without capacity.
+`run()` builds only `SCENARIO`, `YEAR` and `COUNTRY`.
+
+The capacity tables are found by their exact label (e.g.,
+"Commissioned IT capacity 2026", optionally followed by "(MW)"). Tables
+with another suffix, such as "Commissioned IT capacity 2026 (MW) -
+RUPTL" in the Indonesia sheet, are ignored.
 
 The UKPN shapes are measured at the grid connection, so they already
 include cooling. Do not apply PUE to the shape, only to an IT capacity.
@@ -930,6 +1056,14 @@ the same as the one used as denominator of annual demand per capita.
 | PHL and grids | `PSA2` | `PEP-REF-PSA2` or `PEP-CES-PSA2` | `SSP2`; `SSP2-4.5` |
 | SGP | `SSP2` | `EMA-BASE-SSP2-45` or `EMA-UPPER-SSP2-45` | `SSP2`; `SSP2-4.5` |
 | THA and regions | `SSP2` | `EPPO-SSP2-45` | `SSP2`; `SSP2-4.5` |
+| VNM and regions | `SSP2` | `SSP2-45` (or any IAMC scenario with `SSP2`): PDP VIII in 2026–2045 | `SSP2`; `SSP2-4.5` |
+| IDN and grid nodes | `SSP2` | `SSP2-45` (or any IAMC scenario with `SSP2`): RUPTL in 2026–2034 | `SSP2`; `SSP2-4.5` |
+
+For `SGP`, `VNM` and `IDN`, the scenarios must be consistent for the
+forecast adjustment (Section 1, step 5): the SSP of the population must
+be that of the annual demand per capita, and for `SGP` the EMA scenario
+of `scenario_for_peak_load_sgp` must be that of the annual demand.
+Otherwise `forecast.py` stops with an error.
 
 If a scenario is requested for an entity that does not support it (for
 example, `SSP2` population for `PHL`), a warning is logged and no
@@ -947,11 +1081,11 @@ future files, because they are built from the last historical value.
 |---|---|---|---|---|---|
 | **Default** | Public source | World Bank / IIASA; gridded shares for subdivisions | Ember + World Bank; national value for subdivisions | IIASA growth rates | None |
 | **PHL** | NGCP (by grid) | PSA census shares; PSA projections | DOE generation by grid (from 2003) | PEP sales × grid-load factor / PSA population | Holy Week, Christmas–New Year |
-| **SGP** | EMA | Default | Default | EMA 2026–2034, then IIASA growth | Chinese New Year ± 1 day |
+| **SGP** | EMA | Default | Default | EMA 2026–2034, then IIASA growth; forecast reshaped to the EMA peak | Chinese New Year ± 1 day |
 | **THA** | EGAT (regions from EGAT 2023–2024 shares) | NSO shares; IIASA × NSO 2025 shares | Ember × EGAT 2025 shares for regions | EPPO PDP2024 2026–2037, then IIASA growth | New Year, Songkran |
 | **MYS** | GSO (Peninsula); eStatistik × GSO shape (Sabah, Sarawak) | (TBC) | (TBC) | (TBC) | (TBC) |
 | **VNM** | NSMO (by region) | Default | Default (Ember only; national value for regions) | MOIT PDP VIII 2026–2045, then IIASA growth; forecast reshaped to PDP VIII Pmax, Pmin and energy | Tet and Hung Kings (official days off for training, lunar periods for forecasting); official days off of New Year, Reunification Day, Labour Day and National Day |
-| **IDN** | Synthetic: 2017 node shapes fitted to HEESI peak load and on-grid generation, split by PLN node net production (2017–2024); fitted to RUPTL node production and peak (2025) | Default | PLN node energy consumption, 2017–2025 only (other years to be added) | RUPTL 2026–2034, then IIASA growth | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it, Christmas (24 - 26 Dec) and New Year (1 - 2 Jan) |
+| **IDN** | Synthetic: 2017 node shapes fitted to HEESI peak load and on-grid generation, split by PLN node net production (2017–2024); fitted to RUPTL node production and peak (2025) | Default for `IDN`; BPS province shares for the nodes | Production of the nodes, as in the profiles: HEESI on-grid generation split by PLN node net production (2017–2024), RUPTL node production (2025); 2017–2025 only (other years to be added) | RUPTL production 2026–2034 (`IDN_BTM` interpolated until 2030), then IIASA growth; forecast reshaped to RUPTL node production and average peak 2026–2034 | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it; Labour Day and Lunar New Year (the day only); Christmas (24 – 26 Dec) and New Year (1 – 2 Jan) |
 
 ---
 
@@ -959,9 +1093,12 @@ future files, because they are built from the last historical value.
 
 - **Indonesia's historical demand covers 2017–2025 only.** Years
   before 2017 are not available yet and will be added later.
-- **Indonesia steps up between 2025 and 2026.** The national demand
-  rises by 8.4% (5.2% within the RUPTL), because the RUPTL 2025 sales
-  are about 3% above the PLN 2025 energy consumption (see Section 5.7).
+- **Indonesia's annual demand is a production, not a consumption.**
+  It includes network losses (about 10%), so that it matches the
+  hourly profiles and the RUPTL projection. Some nodes step up between
+  2024 and 2025 (e.g., `IDN_BTM` +36%, `IDN_MAL` +39%, `IDN_SUL` +17%),
+  where the basis changes from HEESI and PLN net production to the
+  RUPTL (see Section 5.7).
 - **Subdivisions of MYS share the national demand per capita**, as do
   those of VNM in the historical years. Differences in total energy
   between them come only from population.
@@ -986,8 +1123,14 @@ future files, because they are built from the last historical value.
   The EPPO regional projection is an estimate based on peak shares, not
   published by EPPO.
 - **Frozen shares.** Regional population shares are held at their last
-  observed value in future years (PSA 2024, NSO 2025), and gridded
-  shares at 2020 for other subdivisions.
+  observed value in future years (PSA 2024, NSO 2025, BPS 2050), and
+  gridded shares at 2020 for other subdivisions. The BPS shares of the
+  Indonesian nodes have a small break between 2019 and 2020 (two
+  projections with different bases).
+- **Strict scenario consistency for SGP, VNM and IDN.** The forecast
+  stops with an error if the annual energy does not match the official
+  projection (Section 1, step 5). Data assembled with inconsistent
+  scenarios must be assembled again.
 - **Different definitions.** For the Philippine grids, DOE gross
   generation includes own use and losses, while national values follow
   the Ember/World Bank average. The population-weighted grid values do
@@ -1002,3 +1145,14 @@ future files, because they are built from the last historical value.
   files in `socio_economic_data_sources/manual_downloads`. They must be
   updated by hand when a new edition is published, and parsers raise
   errors if the format changes.
+
+---
+
+## 13. Version history
+
+Update the date at the top and add a row here with each revision.
+
+| Date | Changes |
+|---|---|
+| 1 Dec 2026 | Forecast step 5 (adjustment to EMA, PDP VIII and RUPTL) added to Section 1, with the output columns and the normalisation of partial years. A forecast whose annual energy does not match the PDP VIII or RUPTL now stops with an error instead of logging a warning (Sections 5.7, 5.8); leap years are now adjusted for `IDN`. Section 4.4 added (BPS population shares of the Indonesian grid nodes). `VNM` and `IDN` added to the scenario table (Section 10). Config key `scenario_for_peak_load_sgp` corrected. Data centre profile year (2025) and table-label matching documented (Section 9). Links and section references fixed. "Type of profile" column added to the table of hourly demand sources (Section 2.2). |
+| 25 Nov 2026 | Revised methodology: Indonesia synthetic profiles and RUPTL 2025 targets, Viet Nam PDP VIII and lunar-calendar holidays, holiday language settings (commit `2ac7145`). |

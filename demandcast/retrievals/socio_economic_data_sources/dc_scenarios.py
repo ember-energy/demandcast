@@ -166,9 +166,11 @@ def _read_block(
     sheet : pandas.DataFrame
         The country sheet, read without header.
     header : str
-        The start of the label of the table (e.g., "Commissioned IT
-        capacity 2026"). The table is the last row with this label,
-        followed by the node rows.
+        The label of the table (e.g., "Commissioned IT capacity 2026"),
+        optionally followed by "(MW)". The table is the last row with
+        this label, followed by the node rows. Labels with another
+        suffix (e.g., "Commissioned IT capacity 2026 (MW) - RUPTL" in
+        the Indonesia sheet) are other tables and are ignored.
     suffix : str
         The suffix of the labels of the node rows ("Existing" or
         "Added").
@@ -182,7 +184,9 @@ def _read_block(
         scenarios as columns.
     """
     labels = sheet[0].astype(str).str.strip()
-    header_rows = labels.index[labels.str.startswith(header)]
+    header_rows = labels.index[
+        labels.str.fullmatch(rf"{re.escape(header)}\s*(\(MW\))?")
+    ]
     if header_rows.empty:
         raise ValueError(
             f"The table '{header}' was not found in the sheet "

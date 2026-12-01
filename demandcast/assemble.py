@@ -740,10 +740,17 @@ def _merge_datasets(
 # stops for several days. They are given by the names of the holidays
 # in the holidays package, and by periods of dates (month, day) that
 # include days that are not official holidays. All other public
-# holidays of a country are other holidays. Optional keys:
-# - "language": the language of the names of the holidays package;
+# holidays of a country are other holidays. 
+# 
+# Optional keys:
+# - "language": the language of the names of the holidays package. Set
+#   it whenever "names" are used: without it, the holidays package takes
+#   the language from the locale of the environment (LANGUAGE, LC_ALL,
+#   LC_MESSAGES, LANG), and the names may not match;
 # - "days_before" and "days_after": days added around the named
 #   holidays;
+# - "unextended_names": names of major holidays that are not extended
+#   by "days_before" and "days_after";
 # - "training_names": names used only when assembling data for training;
 # - "forecasting_lunar_periods": periods of the Vietnamese lunar
 #   calendar used only when assembling data for forecasting.
@@ -753,6 +760,7 @@ MAJOR_HOLIDAYS = {
         "names": ["Maundy Thursday", "Good Friday", "Black Saturday"],
         # Christmas and New Year, from 24 December to 1 January.
         "periods": [((12, 24), (12, 31)), ((1, 1), (1, 1))],
+        "language": "en_PH",
     },
     "SGP":{
         # Lunar New Year (both days, and the observed day
@@ -763,6 +771,7 @@ MAJOR_HOLIDAYS = {
         #Lunar New Year, when the load is still lower 7-13% than usual
         "days_before":1,
         "days_after":1,
+        "language":"en_SG",
     },
     "THA": {
         # New Year (29 Dec - 3 Jan) and Songkran (12 - 17 Apr), when the
@@ -775,11 +784,16 @@ MAJOR_HOLIDAYS = {
         # Lebaran (Idul Fitri, both days), with the collective leave and
         # "mudik" days before and after it.
         "names":['Hari Raya Idul Fitri'],
+        # Labour Day and Lunar New Year (Imlek), when the load drops by
+        # 20-30%, on the day itself only (not extended).
+        "unextended_names":['Hari Buruh Internasional', 'Tahun Baru Imlek'],
         # Christmas (24 - 26 Dec) and New Year (1 - 2 Jan), the days
         # that the synthetic ESDM profile moves with these holidays.
         "periods":[((12, 24), (12, 26)), ((1, 1), (1, 2))],
         "days_before":6,
         "days_after":2,
+        # Indonesian names, whatever the locale of the environment.
+        "language":"id",
     },
     "VNM": {
         # New Year, Reunification Day, Labour Day and National Day: the
@@ -873,9 +887,9 @@ def _get_holiday_indicators(
             continue
 
         # Get the major holidays of the country, by name and by period.
-        # The "training_names" are added for training only.
+        # FOR VNM: The "training_names" are added for training only.
         major = MAJOR_HOLIDAYS.get(country_code, {"names": [], "periods": []})
-        major_names = list(major["names"])
+        major_names = list(major["names"]) + major.get("unextended_names", [])
         if target_use == "training":
             major_names += major.get("training_names", [])
         major_dates = {
@@ -912,7 +926,7 @@ def _get_holiday_indicators(
                     ).date
                 )
 
-        # Add the periods of the lunar calendar, for forecasting only. A
+        # FOR VNM: Add the periods of the lunar calendar, for forecasting only. A
         # period whose end is before its start in the lunar year (e.g.,
         # Tet, 26/12 - 5/1) ends in the next lunar year. The lunar years
         # around the years of the data are covered, and only the local
