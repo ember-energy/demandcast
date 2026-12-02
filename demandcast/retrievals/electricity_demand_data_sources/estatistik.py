@@ -7,7 +7,7 @@ Description:
     This module builds 10-minute electricity demand profiles for Sabah
     and Sarawak (Malaysia).
 
-    1. The monthly electricity consumption of Sabah and Sarawak is read
+    1. The monthly electricity generation of Sabah and Sarawak is read
        from table "Jadual 18.3 Sbh & Swk" of the DOSM eStatistik
        "B18 Pertanian & Elektrik" workbooks, which are downloaded
        manually. Each workbook is a vintage (e.g. 12_2024 = published
@@ -16,28 +16,31 @@ Description:
     2. The 10-minute load of Peninsular Malaysia (GSO) gives the load
        shape: for each local month, the share of each 10-minute
        interval's energy (MW * 1/6 h) in the monthly energy.
-    3. Load profile of Sabah/Sarawak = share * monthly consumption,
+    3. Load profile of Sabah/Sarawak = share * monthly generation,
        converted back from energy per 10 minutes to MW.
+
+    Generation is used rather than consumption, so the profiles include
+    network losses and power plants' own use.
 
     The latest GSO file of Peninsular Malaysia (MYS_PEN_gso.csv) in the
     most recent dated folder of data/electricity_demand is used, and the
     outputs are saved in that same folder.
 
     Data corrections:
-    - Sabah, Mar and Apr 2022: the reported values (147 and 168 GWh,
-      against ~470 GWh in the surrounding months) are treated as
-      errors. They are rebuilt from the month-on-month changes of 2023:
-      Mar 2022 = Feb 2022 + (Mar 2023 - Feb 2023) and
-      Apr 2022 = Mar 2022 + (Apr 2023 - Mar 2023).
-    - Sarawak, 2023: the latest vintages report ~2,100 GWh per month,
-      well below 2022 and 2024. The values of the 12_2023 vintage are
-      used instead.
+    - None. The values of the latest vintage are used as reported.
+      VINTAGE_OVERRIDES can be used to select an older vintage for a
+      region and year.
 
     Data caveats:
     - Sarawak, 2022: the monthly values are flagged as estimates ("e")
-      in the source and are almost flat (~2,730 GWh every month), so
+      in the source and are almost flat (~2,850 GWh every month), so
       the seasonality of 2022 comes only from the Peninsular load
       shape within each month, not from the monthly totals.
+    - Sarawak, 2024 and 2025: several months repeat the 2023 values
+      exactly (e.g. Jun-Jul and Oct-Dec 2024, Sep-Oct 2025), which
+      suggests placeholder estimates.
+    - Sabah, Dec 2023: 444 GWh, against ~610 GWh in the surrounding
+      months.
     - Most recent monthly values of both regions are flagged as
       estimates and may be revised in future vintages.
 
@@ -71,7 +74,8 @@ PENINSULAR_LOAD_FILE_NAME = "MYS_PEN_gso.csv"
 
 # Use the values of a specific vintage (file "..._MM_YYYY") instead of
 # the latest one, as {(region, year): "YYYY-MM"}.
-VINTAGE_OVERRIDES = {("Sarawak", 2023): "2023-12"}
+VINTAGE_OVERRIDES = {}
+#VINTAGE_OVERRIDES = {("Sarawak", 2023): "2023-12"}
 
 SHEET_NAME = "Jadual 18.3 Sbh & Swk"
 TIME_ZONE = "Asia/Kuala_Lumpur"
@@ -180,12 +184,13 @@ def _get_vintage(file_path: pathlib.Path) -> pandas.Timestamp:
 
 def _read_workbook(file_path: pathlib.Path) -> pandas.DataFrame:
     """
-    Read the monthly consumption of Sabah and Sarawak from one workbook.
+    Read the monthly generation of Sabah and Sarawak from one workbook.
 
     The column positions differ between vintages, so each monthly row
     is located by its month label, and the numbers to its right are
     read in order: Sabah generation, Sabah consumption, Sarawak
-    generation, Sarawak consumption.
+    generation, Sarawak consumption. Only the generation values are
+    kept.
 
     Parameters
     ----------
@@ -195,7 +200,7 @@ def _read_workbook(file_path: pathlib.Path) -> pandas.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Monthly consumption in GWh, indexed by month start, with columns
+        Monthly generation in GWh, indexed by month start, with columns
         "Sabah" and "Sarawak".
     """
     sheet = pandas.read_excel(file_path, sheet_name=SHEET_NAME, header=None)
@@ -227,12 +232,12 @@ def _read_workbook(file_path: pathlib.Path) -> pandas.DataFrame:
             for number in map(_to_number, cells[month_column + 1 :])
             if number is not None
         ]
-
+        # Keep the generation columns (positions 0 and 2).
         if len(numbers) == 4:
-            sabah, sarawak = numbers[1], numbers[3]
+            sabah, sarawak = numbers[0], numbers[2]
         elif len(numbers) == 2:
             # Only Sabah is reported (e.g. Jan 2013 in some vintages).
-            sabah, sarawak = numbers[1], None
+            sabah, sarawak = numbers[0], None
         else:
             logging.warning(
                 f"{file_path.name}: unexpected row for {year}-{month:02d}: "
@@ -251,9 +256,9 @@ def _read_workbook(file_path: pathlib.Path) -> pandas.DataFrame:
     return pandas.DataFrame(records).set_index("month")
 
 
-def read_monthly_consumption() -> pandas.DataFrame:
+def read_monthly_generation() -> pandas.DataFrame:
     """
-    Read the monthly consumption of Sabah and Sarawak from all vintages.
+    Read the monthly generation of Sabah and Sarawak from all vintages.
 
     For months reported in several workbooks, the value from the latest
     vintage is kept, separately for Sabah and Sarawak.
@@ -261,7 +266,7 @@ def read_monthly_consumption() -> pandas.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Monthly consumption in GWh, indexed by month start, with columns
+        Monthly generation in GWh, indexed by month start, with columns
         "Sabah" and "Sarawak".
     """
     file_paths = sorted(
@@ -277,20 +282,20 @@ def read_monthly_consumption() -> pandas.DataFrame:
     if not file_paths:
         raise FileNotFoundError(f"No workbooks found in {ESTATISTIK_FOLDER}.")
 
-    monthly_consumption = None
+    monthly_generation = None
     vintages = {}
     for file_path in file_paths:
         logging.info(f"Reading {file_path.name}.")
         vintage = _read_workbook(file_path)
         vintages[_get_vintage(file_path)] = vintage
-        if monthly_consumption is None:
-            monthly_consumption = vintage
+        if monthly_generation is None:
+            monthly_generation = vintage
         else:
             # Values of the newer vintage replace the older ones; months
             # missing in the newer vintage keep the older values.
-            monthly_consumption = vintage.combine_first(monthly_consumption)
+            monthly_generation = vintage.combine_first(monthly_generation)
 
-    monthly_consumption = monthly_consumption.sort_index()
+    monthly_generation = monthly_generation.sort_index()
 
     # Use specific vintages where the latest values are implausible.
     for (region, year), vintage_month in VINTAGE_OVERRIDES.items():
@@ -298,50 +303,11 @@ def read_monthly_consumption() -> pandas.DataFrame:
         logging.info(
             f"Using the {vintage_month} vintage for {region} {year} "
             f"({values.sum():.0f} GWh instead of "
-            f"{monthly_consumption.loc[str(year), region].sum():.0f} GWh)."
+            f"{monthly_generation.loc[str(year), region].sum():.0f} GWh)."
         )
-        monthly_consumption.loc[values.index, region] = values
+        monthly_generation.loc[values.index, region] = values
 
-    return _fix_sabah_2022(monthly_consumption)
-
-
-def _fix_sabah_2022(monthly_consumption: pandas.DataFrame) -> pandas.DataFrame:
-    """
-    Rebuild the implausible Sabah values of Mar and Apr 2022.
-
-    Each month is the previous month plus the change between the same
-    two months of 2023:
-    Mar 2022 = Feb 2022 + (Mar 2023 - Feb 2023) and
-    Apr 2022 = Mar 2022 + (Apr 2023 - Mar 2023).
-
-    Parameters
-    ----------
-    monthly_consumption : pandas.DataFrame
-        Monthly consumption in GWh, indexed by month start.
-
-    Returns
-    -------
-    pandas.DataFrame
-        The monthly consumption with the corrected values.
-    """
-    sabah = monthly_consumption["Sabah"]
-    for month in (3, 4):
-        current = pandas.Timestamp(year=2022, month=month, day=1)
-        previous = pandas.Timestamp(year=2022, month=month - 1, day=1)
-        change_2023 = (
-            sabah[pandas.Timestamp(year=2023, month=month, day=1)]
-            - sabah[pandas.Timestamp(year=2023, month=month - 1, day=1)]
-        )
-        corrected = sabah[previous] + change_2023
-        logging.info(
-            f"Sabah {current:%Y-%m}: replacing {sabah[current]:.1f} GWh "
-            f"with {corrected:.1f} GWh."
-        )
-        sabah[current] = corrected
-
-    monthly_consumption["Sabah"] = sabah
-    return monthly_consumption
-
+    return monthly_generation
 
 def find_peninsular_load_file() -> pathlib.Path:
     """
@@ -460,9 +426,9 @@ def download_and_extract_data(
         )
     region = CODE_TO_REGION[code]
 
-    # Monthly consumption in MWh (the table is in million kWh = GWh).
-    monthly_consumption = read_monthly_consumption()[region].dropna() * 1000
-    monthly_consumption.index = monthly_consumption.index.to_period("M")
+    # Monthly generation in MWh (the table is in million kWh = GWh).
+    monthly_generation = read_monthly_generation()[region].dropna() * 1000
+    monthly_generation.index = monthly_generation.index.to_period("M")
 
     if peninsular_load_file is None:
         peninsular_load_file = find_peninsular_load_file()
@@ -470,11 +436,11 @@ def download_and_extract_data(
     month = load_shape.index.tz_localize(None).to_period("M")
 
     # Keep only months with both a load shape and a monthly value.
-    in_both = month.isin(monthly_consumption.index)
+    in_both = month.isin(monthly_generation.index)
     load_shape, month = load_shape[in_both], month[in_both]
 
     # Energy per interval (MWh) = share * monthly energy; MW = MWh * 6.
-    load = load_shape * monthly_consumption.reindex(month).to_numpy() * 6
+    load = load_shape * monthly_generation.reindex(month).to_numpy() * 6
 
     logging.info(
         f"{code}: built {len(load)} 10-minute values from "
@@ -521,7 +487,7 @@ def resample_to_hourly(
     3. Fill: hours without any 10-minute value (gaps in the GSO data)
        are filled by linear interpolation.
     4. Rescale (Sabah and Sarawak only): each local month is scaled so
-       that its hourly energy equals the monthly consumption from
+       that its hourly energy equals the monthly generation from
        eStatistik. The Peninsula is measured data and is not rescaled.
 
     The result is saved as {code}_hr_{source}.csv and .parquet in the
@@ -578,22 +544,22 @@ def resample_to_hourly(
             method="linear", limit_direction="both"
         )
 
-    # Rescale each month to the monthly consumption (MWh). Hourly MW
+    # Rescale each month to the monthly generation (MWh). Hourly MW
     # summed over a month is the monthly energy in MWh.
     if code in CODE_TO_REGION:
-        monthly_consumption = (
-            read_monthly_consumption()[CODE_TO_REGION[code]] * 1000
+        monthly_generation = (
+            read_monthly_generation()[CODE_TO_REGION[code]] * 1000
         )
-        monthly_consumption.index = monthly_consumption.index.to_period("M")
+        monthly_generation.index = monthly_generation.index.to_period("M")
 
         month = hourly_load.index.tz_localize(None).to_period("M")
         hourly_energy = hourly_load.groupby(month).transform("sum")
-        target_energy = monthly_consumption.reindex(month).to_numpy()
+        target_energy = monthly_generation.reindex(month).to_numpy()
         scale = target_energy / hourly_energy.to_numpy()
 
         if pandas.isna(scale).any():
             raise ValueError(
-                f"{code} {year}: monthly consumption missing for "
+                f"{code} {year}: monthly generation missing for "
                 f"{sorted(set(month[pandas.isna(scale)].astype(str)))}."
             )
         logging.info(

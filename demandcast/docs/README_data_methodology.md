@@ -1,6 +1,6 @@
 # Data retrieval and projection methodology
 
-**Last updated: 1 December 2026** (see [Version history](#13-version-history))
+**Last updated: 2 December 2026** (see [Version history](#13-version-history))
 
 This note explains how DemandCast retrieves historical data and builds
 future projections for each input variable. For each variable, it
@@ -137,7 +137,7 @@ Type of profile:
 | `THA` | Electricity Generating Authority of Thailand (EGAT) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | Real data | Measured national demand from the EGAT API. |
 | `THA_CEN`, `THA_NOR`, `THA_NEA`, `THA_SOU` | EGAT (derived) | [`egat.py`](../retrievals/electricity_demand_data_sources/egat.py) | 1 Jul 2024 – today | Derived from real data | National demand × regional share (see below). |
 | `MYS`, `MYS_PEN` | Grid System Operator (GSO) | [`gso.py`](../retrievals/electricity_demand_data_sources/gso.py) | Sep 2016 – today, 10-minute | Real data | Measured demand of **Peninsular Malaysia only**. |
-| `MYS_SAB`, `MYS_SAR` | DOSM eStatistik + GSO (synthetic) | [`estatistik.py`](../retrievals/electricity_demand_data_sources/estatistik.py) | Monthly totals | Synthetic | Peninsular shape × monthly consumption (see below). |
+| `MYS_SAB`, `MYS_SAR` | DOSM eStatistik + GSO (synthetic) | [`estatistik.py`](../retrievals/electricity_demand_data_sources/estatistik.py) | Monthly totals | Synthetic | Peninsular shape × monthly generation (see below). |
 | `VNM`, `VNM_NOR`, `VNM_CEN`, `VNM_SOU` | National Power System and Market Operator (NSMO) | [`nsmo.py`](../retrievals/electricity_demand_data_sources/nsmo.py) | Sep 2022 – Dec 2025, half-hourly | Real data (missing months filled by backcasting) | Measured demand of each region, from monthly files downloaded manually. |
 | `IDN` and 8 grid nodes | 2017 Indonesian load shapes + PLN/HEESI statistics, and RUPTL for 2025 (synthetic) | [`esdm.py`](../retrievals/electricity_demand_data_sources/esdm.py) | 2017 – 2025, hourly | Synthetic | 2017–2024: 2017 node shapes fitted to the national peak load and on-grid generation, split into nodes by energy share. 2025: each node fitted to its own RUPTL production and peak load, from the RUPTL provincial data (see below). |
 
@@ -194,27 +194,35 @@ GSO publishes the 10-minute demand profile of the Malaysian Peninsular ("MYS_PEN
 No hourly data is published for Sabah and Sarawak grid in Malaysia, so a synthetic profile
 is built:
 
-1. The monthly consumption of Sabah and Sarawak is read from table
-   "Jadual 18.3 Sbh & Swk" of the [DOSM eStatistik](https://newss.statistics.gov.my/newss-portalx/ep/epProductFreeDownloadSearch.seam) "B18 Pertanian &
-   Elektrik" workbooks (manual downloads). Where vintages overlap, the
-   latest vintage of each month is kept.
+1. The monthly **electricity generation** of Sabah and Sarawak is read
+   from table "Jadual 18.3 Sbh & Swk" of the [DOSM eStatistik](https://newss.statistics.gov.my/newss-portalx/ep/epProductFreeDownloadSearch.seam) "B18 Pertanian &
+   Elektrik" workbooks (manual downloads). Each row gives, in order,
+   Sabah generation, Sabah consumption, Sarawak generation and Sarawak
+   consumption; only the generation columns are used, so the profiles
+   include network losses and the own use of power plants (as for
+   Indonesia). Where vintages overlap, the latest vintage of each month
+   is kept.
 2. The shape of each month is taken from the 10-minute Peninsular load
    (GSO): the share of each 10-minute step in the monthly total energy.
    Months with less than 95% coverage are not used.
-3. Load = share × monthly consumption, converted to MW.
+3. Load = share × monthly generation, converted to MW.
 4. `resample_to_hourly` averages to hourly values, fills gaps by linear
    interpolation, and rescales each month to match the eStatistik total.
 
-Data caveats:
+No data corrections are applied: the values of the latest vintage are
+used as reported (`VINTAGE_OVERRIDES` can select an older vintage for a
+region and year). Data caveats:
 
-- **Sabah, Mar and Apr 2022**: the reported values (147 and 168 GWh,
-  against about 470 GWh in other months) are treated as errors and
-  rebuilt from the month-on-month changes of 2023.
-- **Sarawak, 2023**: the latest vintages report about 2,100 GWh per
-  month, well below 2022 and 2024. The 12_2023 vintage is used instead.
 - **Sarawak, 2022**: the values are flagged as estimates and are almost
-  flat, so the seasonality of that year comes only from the Peninsular
-  shape.
+  flat (about 2,850 GWh every month), so the seasonality of that year
+  comes only from the Peninsular shape.
+- **Sarawak, 2024 and 2025**: several months repeat the 2023 values
+  exactly (e.g., Jun–Jul and Oct–Dec 2024, Sep–Oct 2025), which suggests
+  placeholder estimates.
+- **Sabah, Dec 2023**: 444 GWh, against about 610 GWh in the
+  surrounding months. But this repeat in both latest and vintage files, so kept as it is.
+- The most recent months of both regions are flagged as estimates and
+  may be revised in later vintages.
 
 #### Indonesia (ESDM / PLN)
 
@@ -271,11 +279,9 @@ statistics of each year, 2017–2025. The inputs are in
     ```
     1/8760 * sum((base_IDN(h) / max base_IDN)) ^ k = LF_target
     ```
-    where `LF_target = E / (P × hours)`, `P` and `E` are respectively peak load and total on-grid generation from HEESI 2025.  
+    where `LF_target = E / (P × hours)`, `P` and `E` are respectivel?y peak load and total on-grid generation from HEESI 2025.  
 
-   The peak hour equals 1, and 1 to any power is 1, so the peak is
-   exactly `P`. The other hours move: `k > 1` lowers them (peakier
-   curve, lower load factor) and `k < 1` raises them (flatter curve,
+   The peak hour equals 1, and 1 to any power is 1, so the peak is exactly `P`. The other hours move: `k > 1` lowers them (peakier curve, lower load factor) and `k < 1` raises them (flatter curve,
    higher load factor), more so for the lowest hours. A single `k`
    gives the target load factor, so the annual energy is exactly `E`.
    The order of the hours, and so the timing of the daily and weekly
@@ -448,10 +454,11 @@ so each year uses the closest gridded year, and **years after 2020 use
 the 2020 shares**. Because only the shares come from the gridded data,
 the subdivisions always add up to the national total.
 
-This default is used for the subdivisions of **Malaysia and Viet
-Nam**, for **Singapore** (country only) and for the national population
-of **Indonesia**. The grid nodes of Indonesia use the BPS shares
-instead (Section 4.4).
+This default is used for the subdivisions of **Malaysia** (historical
+years; future years are harmonised, Section 4.5) and **Viet Nam**, for
+**Singapore** (country only) and for the national population of
+**Indonesia**. The grid nodes of Indonesia use the BPS shares instead
+(Section 4.4).
 
 The same method gives the projected population used as denominator of
 the plan-based annual demand per capita (e.g., PDP VIII for Viet Nam,
@@ -516,6 +523,44 @@ default one, so the nodes add up to `IDN` in every year. Kalimantan
 Utara is in `IDN_KAL`. The two BPS projections have different bases,
 so the shares have a small break between 2019 and 2020.
 
+### 4.5 Malaysia
+
+The national population (`MYS`) and the historical population of the
+subdivisions (`MYS_PEN`, `MYS_SAB`, `MYS_SAR`) use the default method
+(Section 4.1).
+
+With the default method alone, the future population of the
+subdivisions would step down between 2025 and 2026, because the IIASA
+national total is about 3.5% lower than the World Bank (34.7 M vs
+36.0 M in 2025), and the gridded SSP share of a subdivision differs from
+its historical gridded share (Sarawak: 7.6% vs 8.3%). For Sarawak,
+the two effects give a step of about −12% (2.98 M historical in 2025,
+2.64 M SSP2 in 2026).
+
+For the codes in `HARMONIZED_FUTURE_POPULATION_CODES` (`MYS`,
+`MYS_PEN`, `MYS_SAB`, `MYS_SAR`), the default future population is therefore
+multiplied by a constant ratio
+(`population._harmonize_with_historical_population`):
+
+```
+ratio            = historical population (base year) / SSP population (base year)
+population(year) = SSP population(year) × ratio,   for every future year
+```
+
+The base year is the last year of the World Bank data (2025). The
+future population continues from the historical population and keeps
+the year-on-year growth of the SSP projection. For `MYS_SAR` with
+`SSP2`, the ratio is about 1.13, giving about 3.03 M in 2030 (2.67 M
+without the ratio).
+
+The ratio is kept for all future years: the difference between the
+historical and SSP data is treated as a permanent difference in level,
+which does not converge over time. `MYS` itself is also harmonised
+(ratio = World Bank / IIASA population of 2025, about 1.04 with `SSP2`),
+so the national population also continues from the World Bank. The
+subdivisions are harmonised separately, so they do not add up exactly
+to the harmonised national population in future years.
+
 ---
 
 ## 5. Annual electricity demand per capita
@@ -538,8 +583,10 @@ whichever one is available:
   electric power consumption per capita (`EG.USE.ELEC.KH.PC`).
 
 **Subdivisions use the national value** unless a country-specific
-method exists. This applies to the subdivisions of Malaysia and Viet
-Nam: every subdivision has the same demand per capita as its country.
+method exists. This applies to the subdivisions of Viet Nam and to
+Peninsular Malaysia (`MYS_PEN`): these subdivisions have the same demand
+per capita as their country. Sabah and Sarawak use their own values
+(Section 5.6).
 
 ### 5.2 Default future method
 
@@ -660,10 +707,44 @@ trend afterwards. The national projection is not changed.
 Scenarios: `EPPO-<IAMC scenario>`, for example `EPPO-SSP2-Baseline` (Default). The SSP
 also sets the population used as denominator.
 
-### 5.6 Malaysia (To be updated)
+### 5.6 Malaysia
 
-Default method for the country. Subdivisions use the national value
-(Section 5.1), and the future follows the IIASA `R5.2ASIA` growth rates.
+| | National (`MYS`) and `MYS_PEN` | Sabah (`MYS_SAB`) and Sarawak (`MYS_SAR`) |
+|---|---|---|
+| Historical | Ember only (`EMBER_ONLY_CODES`); `MYS_PEN` uses the national value | Years with eStatistik data: annual eStatistik generation / population of the subdivision. Earlier years: national value × (regional / national ratio in the first eStatistik year). |
+| Future | IIASA growth rates of `MYS` (default) | IIASA growth rates of `MYS`, applied to the last historical **regional** value (default) |
+
+- **eStatistik**
+  ([`estatistik.py`](../retrievals/electricity_demand_data_sources/estatistik.py)):
+  the annual generation is the sum of the monthly generation (GWh) of
+  Section 2.2, **complete years only** (12 months), so the annual total
+  is that of the hourly profiles used for training
+  (`get_regional_historical_data_from_estatistik`):
+
+```
+demand per capita (kWh/capita) = annual eStatistik generation (GWh) × 10⁶ / population of the subdivision
+```
+
+- The population is the historical population of Section 4.5, so the
+  annual demand per capita × population gives back the eStatistik
+  generation.
+- Sarawak's demand per capita (about 12,400 kWh in 2025) is about twice
+  the national value (about 5,800 kWh), because of its energy-intensive
+  industry (e.g., aluminium smelting in the SCORE corridor) and
+  exports to Sabah and West Kalimantan. With the national value, the
+  annual demand of Sarawak was about half of its generation (17.3 TWh
+  against 37.1 TWh in 2025).
+- Like Indonesia (Section 5.7), the demand of Sabah and Sarawak is a
+  **generation** (losses and own use included), while the national value
+  of Ember is a demand.
+
+There is no regional projection for Sarawak, so there is no forecast
+adjustment (Section 1, step 5): the forecast follows the default mode of
+the model, with the annual energy given by the future demand per capita
+× the harmonised population of Section 4.5. Use the same SSP for both,
+e.g., `SSP2-Baseline` and `SSP2`. 
+
+>The regional projection for **Peninsula** and **Sabah** will be updated later.
 
 ### 5.7 Indonesia
 
@@ -943,11 +1024,12 @@ Country-specific major holidays (To be updated for other countries):
 | THA | New Year (29 Dec – 3 Jan) and Songkran (12 – 17 Apr), when load drops by 15–35%, against about 10% on a normal Sunday |
 | VNM | Tet and Hung Kings Commemoration Day (see below); the official days off of New Year, Reunification Day, Labour Day and National Day, with their observed (substitute) days (`holidays` package, training and forecasting); the bridge days off ("Day off (substituted from …)") are other holidays |
 | IDN | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it (6 days before, 2 days after); Labour Day (1 May) and Lunar New Year (Imlek), on the day itself only (`unextended_names`), when load drops by 20–30%; Christmas (24 – 26 Dec) and New Year (1 – 2 Jan) |
+| MYS | Hari Raya Aidilfitri (Eid al-Fitr, both days, with its "additional holiday" and observed days) and Chinese New Year (both days), plus the day before and after (`days_before` = `days_after` = 1); Labour Day, Hari Raya Haji (Eid al-Adha), National Day (and its observed day), Malaysia Day, Prophet Muhammad's Birthday and the one-off "Additional holiday" declared by the government, on the day itself only (`unextended_names`). Federal holidays only, see the note on Sabah and Sarawak below |
 
 The major holidays named in `MAJOR_HOLIDAYS` are matched on the names
 of the `holidays` package, in the language set for each country
 (`language`: `id` for IDN, `en_SG` for SGP, `en_PH` for PHL, `en_US` for
-VNM). Without it, the `holidays` package takes the language from the
+VNM and MYS). Without it, the `holidays` package takes the language from the
 locale of the environment (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`),
 and the names may not match (e.g., "Eid al-Fitr" instead of "Hari Raya
 Idul Fitri" with `LANG=en_US.UTF-8`). The days before and after
@@ -984,10 +1066,43 @@ years follow the rules of the `holidays` package (fixed dates and
 substitute days), without the bridge days, which are announced each
 year.
 
-Other countries (e.g., `MYS`) have no major holidays defined. For all
-countries, the public holidays that are not major are "other holidays"
-(e.g., for `IDN`, Nyepi, Waisak, Idul Adha and Independence Day, unless
-they fall in the Lebaran window, as Nyepi on 29 Mar 2025).
+For `MYS`, the major holidays are those when the measured Peninsular
+load (GSO, 2020–2025) drops clearly more than on a normal weekday:
+
+| Holiday | Daily load against the same weekday of the surrounding weeks |
+|---|---|
+| Hari Raya Aidilfitri | −20 to −23% on the day; lower for 2 days before ("balik kampung") and 3 or more days after |
+| Chinese New Year | −17% on the day; eve −12%, the following days −14% and −10% |
+| Labour Day, Hari Raya Haji, National Day, Malaysia Day | −12 to −15% on the day (more on long weekends, e.g., −17 to −18% on 15–16 Sep 2025) |
+| Prophet Muhammad's Birthday | −7 to −8% |
+
+A normal Sunday is about −11% against the weekday mean. Christmas,
+Awal Muharram (Islamic New Year), Wesak and the Birthday of the Yang
+di-Pertuan Agong remain other holidays.
+
+**Note on Sabah and Sarawak (`MYS_SAB`, `MYS_SAR`).** Their hourly
+profiles take the shape of the Peninsular load (`MYS_PEN`, Section 2.2),
+so the effect of holidays in their profiles is that of the Peninsula.
+Their holiday indicators must therefore follow `MYS_PEN`:
+
+- Only the **national** holidays of Malaysia are tagged: the `holidays`
+  package is called without a state (`subdiv`), so the state holidays
+  of Sarawak (e.g., Gawai Dayak on 1–2 Jun, Sarawak Day on 22 Jul, the
+  Governor's Birthday, Good Friday) and of Sabah (e.g., Pesta Kaamatan
+  on 30–31 May) are **not tagged**.
+- They should not be added: the profiles do not show a drop on these
+  days, as the Peninsular load does not, so a tag would teach the model
+  an effect that is not in the training data.
+- Deepavali, which the `holidays` package lists by state, is not tagged
+  either.
+
+If a measured profile of Sabah or Sarawak becomes available, their own
+state holidays should be added (e.g., with `subdiv` "12" for Sabah and
+"13" for Sarawak in the `holidays` package).
+
+For all countries, the public holidays that are not major are "other
+holidays" (e.g., for `IDN`, Nyepi, Waisak, Idul Adha and Independence
+Day, unless they fall in the Lebaran window, as Nyepi on 29 Mar 2025).
 
 Every entity to be modelled must be listed under `categorical_values`
 → `Entity code` in [`config/ml_config.yaml`](../config/ml_config.yaml).
@@ -1058,6 +1173,7 @@ the same as the one used as denominator of annual demand per capita.
 | THA and regions | `SSP2` | `EPPO-SSP2-45` | `SSP2`; `SSP2-4.5` |
 | VNM and regions | `SSP2` | `SSP2-45` (or any IAMC scenario with `SSP2`): PDP VIII in 2026–2045 | `SSP2`; `SSP2-4.5` |
 | IDN and grid nodes | `SSP2` | `SSP2-45` (or any IAMC scenario with `SSP2`): RUPTL in 2026–2034 | `SSP2`; `SSP2-4.5` |
+| MYS_SAR | `SSP2` | `SSP2-Baseline` (or any IAMC scenario with `SSP2`); no forecast adjustment | `SSP2`; `SSP2-4.5` |
 
 For `SGP`, `VNM` and `IDN`, the scenarios must be consistent for the
 forecast adjustment (Section 1, step 5): the SSP of the population must
@@ -1083,7 +1199,7 @@ future files, because they are built from the last historical value.
 | **PHL** | NGCP (by grid) | PSA census shares; PSA projections | DOE generation by grid (from 2003) | PEP sales × grid-load factor / PSA population | Holy Week, Christmas–New Year |
 | **SGP** | EMA | Default | Default | EMA 2026–2034, then IIASA growth; forecast reshaped to the EMA peak | Chinese New Year ± 1 day |
 | **THA** | EGAT (regions from EGAT 2023–2024 shares) | NSO shares; IIASA × NSO 2025 shares | Ember × EGAT 2025 shares for regions | EPPO PDP2024 2026–2037, then IIASA growth | New Year, Songkran |
-| **MYS** | GSO (Peninsula); eStatistik × GSO shape (Sabah, Sarawak) | (TBC) | (TBC) | (TBC) | (TBC) |
+| **MYS** | GSO (Peninsula); eStatistik monthly generation × GSO shape (Sabah, Sarawak) | Default; future of the subdivisions scaled to continue from the 2025 historical population | Ember only; eStatistik generation / population for Sabah and Sarawak | IIASA growth rates (from the regional value for Sabah and Sarawak); no forecast adjustment | Hari Raya Aidilfitri and Chinese New Year ± 1 day; Labour Day, Hari Raya Haji, National Day, Malaysia Day, Prophet Muhammad's Birthday and one-off additional holidays (the day only); national holidays only, Sabah and Sarawak follow the Peninsula |
 | **VNM** | NSMO (by region) | Default | Default (Ember only; national value for regions) | MOIT PDP VIII 2026–2045, then IIASA growth; forecast reshaped to PDP VIII Pmax, Pmin and energy | Tet and Hung Kings (official days off for training, lunar periods for forecasting); official days off of New Year, Reunification Day, Labour Day and National Day |
 | **IDN** | Synthetic: 2017 node shapes fitted to HEESI peak load and on-grid generation, split by PLN node net production (2017–2024); fitted to RUPTL node production and peak (2025) | Default for `IDN`; BPS province shares for the nodes | Production of the nodes, as in the profiles: HEESI on-grid generation split by PLN node net production (2017–2024), RUPTL node production (2025); 2017–2025 only (other years to be added) | RUPTL production 2026–2034 (`IDN_BTM` interpolated until 2030), then IIASA growth; forecast reshaped to RUPTL node production and average peak 2026–2034 | Lebaran (Idul Fitri, both days), with the collective leave and "mudik" days before and after it; Labour Day and Lunar New Year (the day only); Christmas (24 – 26 Dec) and New Year (1 – 2 Jan) |
 
@@ -1099,9 +1215,11 @@ future files, because they are built from the last historical value.
   2024 and 2025 (e.g., `IDN_BTM` +36%, `IDN_MAL` +39%, `IDN_SUL` +17%),
   where the basis changes from HEESI and PLN net production to the
   RUPTL (see Section 5.7).
-- **Subdivisions of MYS share the national demand per capita**, as do
-  those of VNM in the historical years. Differences in total energy
-  between them come only from population.
+- **Subdivisions of VNM and `MYS_PEN` share the national demand per
+  capita** in the historical years. Differences in total energy between
+  them come only from population. Sabah and Sarawak use their own
+  eStatistik generation (Section 5.6), which is a generation, not a
+  demand, and has several estimated or repeated months (Section 2.2).
 - **Viet Nam steps up between 2025 and 2026.** The demand per capita
   rises by about 24% from Ember (2025) to the PDP VIII (2026), with
   different steps by region (see Section 5.8).
@@ -1111,7 +1229,8 @@ future files, because they are built from the last historical value.
 - **Synthetic profiles.** Sabah and Sarawak use the Peninsular
   Malaysia shape. They do not capture local differences in climate,
   industry or daily routine, nor the local time of sunrise and sunset
-  (beyond the shift between time zones). Indonesia reuses its 2017
+  (beyond the shift between time zones), nor their own state holidays
+  (e.g., Gawai Dayak, Pesta Kaamatan), which are not tagged (Section 8). Indonesia reuses its 2017
   load shapes for every year, so changes in the daily pattern over
   time are not captured, and the peak always falls on the same weekday
   and hour. Holidays are moved to their dates of each year, but Ramadan
@@ -1127,6 +1246,11 @@ future files, because they are built from the last historical value.
   gridded shares at 2020 for other subdivisions. The BPS shares of the
   Indonesian nodes have a small break between 2019 and 2020 (two
   projections with different bases).
+- **Harmonised population of Malaysia.** The future population of `MYS`
+  and its subdivisions is scaled by a constant ratio to continue from
+  2025 (Section 4.5), so it differs from the IIASA projection, the
+  subdivisions do not add up exactly to the national value, and the gap
+  between the historical and SSP data is assumed permanent.
 - **Strict scenario consistency for SGP, VNM and IDN.** The forecast
   stops with an error if the annual energy does not match the official
   projection (Section 1, step 5). Data assembled with inconsistent
@@ -1154,5 +1278,6 @@ Update the date at the top and add a row here with each revision.
 
 | Date | Changes |
 |---|---|
-| 1 Dec 2026 | Forecast step 5 (adjustment to EMA, PDP VIII and RUPTL) added to Section 1, with the output columns and the normalisation of partial years. A forecast whose annual energy does not match the PDP VIII or RUPTL now stops with an error instead of logging a warning (Sections 5.7, 5.8); leap years are now adjusted for `IDN`. Section 4.4 added (BPS population shares of the Indonesian grid nodes). `VNM` and `IDN` added to the scenario table (Section 10). Config key `scenario_for_peak_load_sgp` corrected. Data centre profile year (2025) and table-label matching documented (Section 9). Links and section references fixed. "Type of profile" column added to the table of hourly demand sources (Section 2.2). |
+| 2 Dec 2026 | Complete methodology for Sarawak Malaysia (MYS_SAR). **Hourly demand** (Section 2.2, `estatistik.py`): Sabah and Sarawak profiles built from the eStatistik monthly **generation** instead of consumption; the data corrections of Sabah Mar–Apr 2022 and Sarawak 2023 removed (values used as reported); data caveats revised for the generation series. **Population** (Section 4.5, `population.py`): future population of `MYS`, `MYS_PEN`, `MYS_SAB` and `MYS_SAR` scaled by a constant ratio (`HARMONIZED_FUTURE_POPULATION_CODES`) to continue from the 2025 historical population, harmonizing with IIASA's SSP projections. **Annual demand per capita** (Sections 5.1, 5.6, `annual_electricity_demand_per_capita.py`): historical value of Sabah and Sarawak from the eStatistik annual generation / regional population instead of the national value (Sarawak ~12,400 against ~5,800 kWh), extrapolated with the IIASA growth rates of `MYS`; no post-forecast adjustment for MYS_SAR. **Holidays** (Section 8, `assemble.py`): major holidays of `MYS` defined (Hari Raya Aidilfitri and Chinese New Year ± 1 day; Labour Day, Hari Raya Haji, National Day, Malaysia Day, Prophet Muhammad's Birthday and one-off additional holidays on the day only), with the Peninsular load drops; note that `MYS_SAB` and `MYS_SAR` follow the national holidays of `MYS_PEN`, whose shape they take, so their state holidays (e.g., Gawai Dayak, Pesta Kaamatan) are not tagged. `MYS` added to the scenario and summary tables (Sections 10, 11) and limitations (Section 12). |
+| 1 Dec 2026 | Forecast step 5 (adjustment to EMA, PDP VIII and RUPTL) added to Section 1, with the output columns and the normalisation of partial years. A forecast whose annual energy does not match the PDP VIII or RUPTL now stops with an error instead of logging a warning (Sections 5.7, 5.8); leap years are now adjusted for `IDN`. Section 4.4 added (BPS population shares of the Indonesian grid nodes). `VNM` and `IDN` added to the scenario table (Section 10). Config key `scenario_for_peak_load_sgp` corrected. Data centre profile year (2025) and table-label matching documented (Section 9). Links and section references fixed. "Type of profile" column added to the table of hourly demand sources (Section 2.2) (commit `16150f9`). |
 | 25 Nov 2026 | Revised methodology: Indonesia synthetic profiles and RUPTL 2025 targets, Viet Nam PDP VIII and lunar-calendar holidays, holiday language settings (commit `2ac7145`). |

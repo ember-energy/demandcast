@@ -66,10 +66,40 @@ Description:
     - after 2050: IIASA x BPS share of 2050.
 
     The nodes therefore add up to the national population in all years.
+
+    4. Malaysia
+
+    The national population of Malaysia (MYS) uses the default data
+    (World Bank for historical years, IIASA SSP for future years).
+
+    Its subdivisions (MYS_PEN, MYS_SAB, and MYS_SAR) use the default
+    gridded data, scaled to the national population:
+
+    - historical years: World Bank x gridded share of the subdivision
+      (the share of 2020, the last year of gridded data, after 2020);
+    - future years: IIASA SSP x gridded SSP share of the subdivision,
+      multiplied by a constant ratio (HARMONIZED_FUTURE_POPULATION_CODES,
+      see _harmonize_with_historical_population).
+
+    The ratio is the historical population of the subdivision divided by
+    its SSP population in the last year of the World Bank data (2025),
+    and the same ratio is applied to all future years. The future
+    population therefore continues from the historical population and
+    keeps the growth of the SSP projection. Without it, the population
+    would step down between 2025 and 2026, because the IIASA national
+    total is ~3.5% lower than the World Bank, and the gridded SSP share
+    of the subdivisions differs from the historical gridded share (e.g.,
+    Sarawak: 8.3% historical, 7.6% SSP; ratio ~1.13 with SSP2).
+
+    Caveat: the ratio is kept for all future years, so the difference
+    between the historical and SSP data is assumed to be a permanent
+    level difference that does not converge over time. The subdivisions
+    may not add up to the IIASA national population in future years.
 """
 
 import logging
 import os
+import functools
 
 import numpy
 import pandas
@@ -94,6 +124,15 @@ USE_NSO_NATIONAL_TOTAL = False
 # Define the available years for gridded population data.
 AVAILABLE_HISTORICAL_YEARS_OF_GRIDDED_DATA = list(range(2000, 2021, 5))
 AVAILABLE_FUTURE_YEARS_OF_GRIDDED_DATA = list(range(2025, 2101, 5))
+
+# Define the codes whose future population is scaled by a constant
+# ratio, so that it continues from the historical population of the
+# last year of the World Bank data, keeping the growth of the IIASA SSP
+# projection (see _harmonize_with_historical_population). Without it,
+# the population of Sarawak steps down by ~12% from 2025 (historical:
+# 8.3% gridded share x World Bank) to 2026 (SSP: 7.6% gridded SSP share
+# x IIASA, whose national total is 3.5% lower).
+HARMONIZED_FUTURE_POPULATION_CODES = ["MYS","MYS_PEN", "MYS_SAB", "MYS_SAR"]
 
 
 def get_available_scenarios() -> list[str]:
@@ -653,6 +692,87 @@ def get_future_population(
     )
     return future_population.reindex(years)
 
+@functools.lru_cache(maxsize=1)
+def _read_historical_population() -> pandas.DataFrame:
+    """
+    Download the historical population of the World Bank once.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The historical population data of the World Bank.
+    """
+    return world_bank.download("population")
+
+
+def _harmonize_with_historical_population(
+    code: str,
+    future_population: pandas.Series,
+    global_future_population: pandas.DataFrame,
+    available_future_years_of_gridded_data: list[int],
+    available_historical_years_of_gridded_data: list[int],
+    scenario: str,
+) -> pandas.Series:
+    """
+    Scale the future population to the last historical population.
+
+    The base year is the last year of the World Bank data of the parent
+    country (2025 for Malaysia). All future years are multiplied by the
+    same ratio:
+        ratio = historical population (base year)
+                / future population of the scenario (base year)
+    so that the future population continues from the historical
+    population and keeps the year-on-year growth of the SSP projection.
+    The ratio does not converge to 1 over time.
+
+    Example: MYS_SAR with SSP2, 2.983 M (historical, 2025) / 2.633 M
+    (SSP2, 2025) = ~1.13, so 2030 = 2.673 M x 1.13 = ~3.03 M.
+
+    Parameters
+    ----------
+    code : str
+        The code of the country or subdivision of interest.
+    future_population : pandas.Series
+        The future population, with the years as index.
+    global_future_population : pandas.DataFrame
+        The global future population data.
+    available_future_years_of_gridded_data : list[int]
+        The available future years for gridded data.
+    available_historical_years_of_gridded_data : list[int]
+        The available historical years for gridded data.
+    scenario : str
+        The scenario of the future population data.
+
+    Returns
+    -------
+    pandas.Series
+        The scaled future population.
+    """
+    global_historical_population = _read_historical_population()
+    base_year = int(
+        global_historical_population.loc[code.split("_")[0]].dropna().index.max()
+    )
+
+    historical_value = get_historical_population(
+        code, [base_year], global_historical_population
+    ).loc[base_year]
+    future_value = _extract_default_future_population(
+        code,
+        global_future_population,
+        [base_year],
+        available_future_years_of_gridded_data,
+        available_historical_years_of_gridded_data,
+        scenario,
+    ).loc[base_year]
+
+    ratio = historical_value / future_value
+    logging.info(
+        f"Scaling the {scenario} population of {code} by {ratio:.4f} to "
+        f"continue from the historical population of {base_year}."
+    )
+    
+    return future_population * ratio        
+
 
 def _extract_future_population(
     code: str,
@@ -668,7 +788,11 @@ def _extract_future_population(
     The population comes from the default data sources (see
     _extract_default_future_population), except for the grid nodes of
     Indonesia, where the IIASA population of Indonesia is split with the
-    BPS shares of the nodes (the shares of 2050 after 2050).
+    BPS shares of the nodes (the shares of 2050 after 2050). For the
+    codes in HARMONIZED_FUTURE_POPULATION_CODES (the subdivisions of
+    Malaysia), the default future population is then scaled to continue
+    from the historical population (see
+    _harmonize_with_historical_population).
 
     Parameters
     ----------
@@ -696,7 +820,7 @@ def _extract_future_population(
         )
         return _split_with_bps_shares(code, national_population)
 
-    return _extract_default_future_population(
+    future_population = _extract_default_future_population(
         code,
         global_future_population,
         future_years,
@@ -705,6 +829,17 @@ def _extract_future_population(
         scenario,
     )
 
+    if code in HARMONIZED_FUTURE_POPULATION_CODES:
+        future_population = _harmonize_with_historical_population(
+            code,
+            future_population,
+            global_future_population,
+            available_future_years_of_gridded_data,
+            available_historical_years_of_gridded_data,
+            scenario,
+        )        
+
+    return future_population
 
 def _extract_default_future_population(
     code: str,

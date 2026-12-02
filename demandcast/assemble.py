@@ -795,6 +795,29 @@ MAJOR_HOLIDAYS = {
         # Indonesian names, whatever the locale of the environment.
         "language":"id",
     },
+    "MYS":{
+        # Hari Raya Aidilfitri (both days, plus the "additional holiday"
+        # and observed days, which contain the same name) and Chinese
+        # New Year (both days). The Peninsular load (GSO, 2020-2025)
+        # drops by 20-23% on Aidilfitri and 17% on Chinese New Year,
+        # against 11% on a normal Sunday, and stays 6-16% lower for a
+        # few days before (balik kampung) and after. Other public
+        # holidays drop like a Sunday or less (other holidays).
+        "names" : ["Eid al-Fitr", "Chinese New Year"],
+        "unextended_names" : [
+            "Labor Day",
+            "Eid al-Adha",
+            "National Day",
+            "Malaysia Day",
+            "Prophet Muhammad's Birthday",
+            "Additional holiday",
+        ],
+        "periods":[],
+        "days_before": 1,
+        "days_after": 1,
+        #English names, whatever the locale of the government.
+        "language": "en_US",
+    },
     "VNM": {
         # New Year, Reunification Day, Labour Day and National Day: the
         # official days off of the holidays package (English names, see

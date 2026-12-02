@@ -37,11 +37,10 @@ Description:
     scenario for the population when assembling the data, so that the
     annual demand is retrieved.
 
-    For Singapore, Malaysia, and Vietnam (EMBER_ONLY_CODES), the
-    historical electricity demand per capita comes only from Ember,
-    instead of the average of Ember and the World Bank. Their
-    subdivisions use the same national data. Indonesia and its grid
-    nodes use PLN data instead (see 2.4).
+    "For Singapore, Malaysia, and Vietnam (EMBER_ONLY_CODES), the 
+    historical electricity demand per capita comes only from Ember. 
+    Their subdivisions use the same national data, except Sabah and Sarawak (see 2.6)
+    Indonesia and its grid nodes use PLN data instead (see 2.4).
 
     2.2. Singapore
 
@@ -182,6 +181,23 @@ Description:
     regions is the national one. In forecast.py, the forecasted load of each complete year of
     2026 - 2045 is reshaped to the projected Pmax and Pmin of the MOIT and
     scaled to the projected generation (see _adjust_load_to_pdp8).
+
+    2.6. Malaysia (Sabah and Sarawak)
+
+    The historical demand of MYS_SAB and MYS_SAR is the annual
+    generation of eStatistik (sum of the monthly generation, complete
+    years only), the annual total of the profiles of
+    electricity_demand_data_sources/estatistik.py, divided by the
+    historical population of the subdivision. Before the eStatistik
+    data starts, the national value of Ember is scaled by the regional /
+    national ratio of the first eStatistik year. Sarawak's demand per
+    capita (~12,400 kWh in 2025) is about twice the national value
+    because of its energy-intensive industry and exports.
+
+    For the future, the default setting applies: the last historical
+    regional value is extrapolated with the growth rates of the IAMC
+    scenario of Malaysia. There is no regional projection.    
+
 """
 
 import functools
@@ -196,7 +212,7 @@ import utils.time_series
 from tqdm import tqdm
 
 import retrievals.population
-from retrievals.electricity_demand_data_sources import esdm
+from retrievals.electricity_demand_data_sources import esdm, estatistik
 from retrievals.socio_economic_data_sources import (
     doe_philippines,
     ema_singapore,
@@ -974,6 +990,91 @@ def get_regional_historical_data(
     # kWh.
     return (gross_generation * 1000 / population).dropna()
 
+def uses_estatistik_historical_data(
+        code: str
+) -> bool:
+    """
+    Check if the historical demand of a Sabah and Sarawak comes from the monthly
+    generation of eStatistik.
+
+    Parameters
+    ----------
+    code : str
+        The code of the country/subdivision of interest.
+    Returns
+    ----------
+    bool
+        True for MYS_SAB and MYS_SAR    
+    """
+    return code in estatistik.CODE_TO_REGION
+
+def get_regional_historical_data_from_estatistik(
+    code: str,
+    global_historical_population: pandas.DataFrame | None = None,
+) -> pandas.Series:
+    """
+    Get the historical electricity demand per capita of Sabah or Sarawak.
+
+    The annual generation (sum of the monthly generation of eStatistik,
+    complete years only) is divided by the historical population of the
+    subdivision, so that the annual total is that of the hourly profiles
+    of electricity_demand_data_sources/estatistik.py.
+
+    Parameters
+    ----------
+    code : str
+        The code of the subdivision (MYS_SAB or MYS_SAR).
+    global_historical_population : pandas.DataFrame | None, optional
+        The global historical population data from the World Bank.
+
+    Returns
+    -------
+    pandas.Series
+        The historical electricity demand per capita in kWh.
+    """
+    # Sum the monthly generation (GWh) into complete years.
+    monthly_generation = estatistik.read_monthly_generation()[
+        estatistik.CODE_TO_REGION[code]
+    ].dropna()
+    by_year = monthly_generation.groupby(monthly_generation.index.year)
+    annual_generation = by_year.sum()[by_year.count() == 12]
+
+    # Get the population of the subdivision for the same years.
+    population = retrievals.population.get_historical_population(
+        code, annual_generation.index.tolist(), global_historical_population
+    )
+
+    # Calculate the electricity demand per capita, converting GWh to
+    # kWh.
+    return (annual_generation * 1e6 / population).dropna()   
+
+def _prepend_scaled_national_data(
+    regional: pandas.Series, national: pandas.Series
+) -> pandas.Series:
+    """
+    Extend a regional series back in time with the national series.
+
+    The national values before the first regional year are scaled by
+    the ratio between the regional and national values in that year, to
+    avoid a discontinuity.
+
+    Parameters
+    ----------
+    regional : pandas.Series
+        The regional electricity demand per capita in kWh.
+    national : pandas.Series
+        The national electricity demand per capita in kWh.
+
+    Returns
+    -------
+    pandas.Series
+        The regional series, preceded by the scaled national values.
+    """
+    first_regional_year = regional.index.min()
+    ratio = regional.loc[first_regional_year] / national.loc[first_regional_year]
+    return pandas.concat(
+        [national.loc[national.index < first_regional_year] * ratio, regional]
+    ) 
 
 def get_regional_historical_data_from_eppo(
     code: str,
@@ -1223,6 +1324,10 @@ def run_data_retrieval(
         national_electricity_demand = ember.download_electricity_demand()
         global_historical_population = world_bank.download("population")
 
+    # If Sabah and Sarawak is of interest, download the population data
+    if any(uses_estatistik_historical_data(code) for code in codes):
+        global_historical_population = world_bank.download("population")    
+
     # If Indonesia or any of its grid nodes is of interest, get the
     # national PLN demand per capita and the population data.
     if any(uses_pln_historical_data(code) for code in codes):
@@ -1300,6 +1405,21 @@ def run_data_retrieval(
                     global_historical_population,
                 )
             )
+        elif uses_estatistik_historical_data(code):
+            #Divide the eStatistik generation by the population of the 
+            #subdivisions, and use the scaled national value before the 
+            #eStatistik data starts
+            logging.info(
+                f"Using the eStatistik generation and the population of {code}."
+            )
+            historical_electricity_demand_per_capita = (
+                _prepend_scaled_national_data(
+                    get_regional_historical_data_from_estatistik(
+                        code, global_historical_population
+                    ),
+                    historical_electricity_demand_per_capita,
+                )
+            )        
         elif uses_pln_historical_data(code):
             # Use the HEESI on-grid generation and RUPTL of Indonesia or the grid
             # node (currently 2017 - 2025 only).
