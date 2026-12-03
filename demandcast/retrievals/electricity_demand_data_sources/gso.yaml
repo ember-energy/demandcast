@@ -1,10 +1,14 @@
 entities:
   - country_name: Malaysia
     country_code: MYS
-    start_date: 2020-01-01  
-    end_date: today
-  - country_name: Indonesia
-    country_code: IDN
     start_date: 2020-01-01
     end_date: today
+  - subdivision_name: Peninsula
+    subdivision_code: PEN
+    country_name: Malaysia
+    country_code: MYS
+    start_date: 2020-01-01
+    end_date: today
+    time_zone: Asia/Kuala_Lumpur
+  
   

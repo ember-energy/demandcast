@@ -23,6 +23,7 @@ import retrievals.population
 import retrievals.temperature
 import utils.config
 import utils.entities
+import utils.vietnamese_lunar_calendar
 from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 
@@ -255,7 +256,8 @@ def _get_files_to_load(
 
     if variable == "electricity demand":
         # For electricity demand, find the folder with the most recent
-        # date as name.
+        # date as name (used as the default path if a file is not found
+        # in any dated folder).
         data_folder = max(
             [
                 os.path.join(data_folder, subfolder)
@@ -317,9 +319,13 @@ def _get_files_to_load(
                     + "."
                 )
         elif variable == "electricity demand":
-            # Add a single file from the most recent dated folder.
+            # Add the most recent version of the file across the dated
+            # subfolders, so that the entities retrieved on different
+            # dates are all found (not only those of the most recent
+            # dated folder).
             files_to_load[entity_code] = [
-                os.path.join(data_folder, file_pattern)
+                utils.config.find_latest_file(folder_key, file_pattern)
+                or os.path.join(data_folder, file_pattern)
             ]
         else:
             # Add the most recent version of the file across the dated
@@ -734,18 +740,120 @@ def _merge_datasets(
 # stops for several days. They are given by the names of the holidays
 # in the holidays package, and by periods of dates (month, day) that
 # include days that are not official holidays. All other public
-# holidays of a country are other holidays.
+# holidays of a country are other holidays. 
+# 
+# Optional keys:
+# - "language": the language of the names of the holidays package. Set
+#   it whenever "names" are used: without it, the holidays package takes
+#   the language from the locale of the environment (LANGUAGE, LC_ALL,
+#   LC_MESSAGES, LANG), and the names may not match;
+# - "days_before" and "days_after": days added around the named
+#   holidays;
+# - "unextended_names": names of major holidays that are not extended
+#   by "days_before" and "days_after";
+# - "training_names": names used only when assembling data for training;
+# - "forecasting_lunar_periods": periods of the Vietnamese lunar
+#   calendar used only when assembling data for forecasting.
 MAJOR_HOLIDAYS = {
     "PHL": {
         # Holy Week.
         "names": ["Maundy Thursday", "Good Friday", "Black Saturday"],
         # Christmas and New Year, from 24 December to 1 January.
         "periods": [((12, 24), (12, 31)), ((1, 1), (1, 1))],
+        "language": "en_PH",
+    },
+    "SGP":{
+        # Lunar New Year (both days, and the observed day
+        # if one of them falls on a weekend day).
+        "names":['Chinese New Year'],
+        "periods":[],
+        #Count the eve (1 day before) and the third day (1 day after) of
+        #Lunar New Year, when the load is still lower 7-13% than usual
+        "days_before":1,
+        "days_after":1,
+        "language":"en_SG",
+    },
+    "THA": {
+        # New Year (29 Dec - 3 Jan) and Songkran (12 - 17 Apr), when the
+        # national load drops by 15-35%, against ~10% on a normal Sunday.
+        # The other public holidays drop like a Sunday (other holidays).
+        "names": [],
+        "periods": [((12, 29), (12, 31)), ((1, 1), (1, 3)), ((4, 12), (4, 17))],
+    },
+    "IDN":{
+        # Lebaran (Idul Fitri, both days), with the collective leave and
+        # "mudik" days before and after it.
+        "names":['Hari Raya Idul Fitri'],
+        # Labour Day and Lunar New Year (Imlek), when the load drops by
+        # 20-30%, on the day itself only (not extended).
+        "unextended_names":['Hari Buruh Internasional', 'Tahun Baru Imlek'],
+        # Christmas (24 - 26 Dec) and New Year (1 - 2 Jan), the days
+        # that the synthetic ESDM profile moves with these holidays.
+        "periods":[((12, 24), (12, 26)), ((1, 1), (1, 2))],
+        "days_before":6,
+        "days_after":2,
+        # Indonesian names, whatever the locale of the environment.
+        "language":"id",
+    },
+    "MYS":{
+        # Hari Raya Aidilfitri (both days, plus the "additional holiday"
+        # and observed days, which contain the same name) and Chinese
+        # New Year (both days). The Peninsular load (GSO, 2020-2025)
+        # drops by 20-23% on Aidilfitri and 17% on Chinese New Year,
+        # against 11% on a normal Sunday, and stays 6-16% lower for a
+        # few days before (balik kampung) and after. Other public
+        # holidays drop like a Sunday or less (other holidays).
+        "names" : ["Eid al-Fitr", "Chinese New Year"],
+        "unextended_names" : [
+            "Labor Day",
+            "Eid al-Adha",
+            "National Day",
+            "Malaysia Day",
+            "Prophet Muhammad's Birthday",
+            "Additional holiday",
+        ],
+        "periods":[],
+        "days_before": 1,
+        "days_after": 1,
+        #English names, whatever the locale of the government.
+        "language": "en_US",
+    },
+    "VNM": {
+        # New Year, Reunification Day, Labour Day and National Day: the
+        # official days off of the holidays package (English names, see
+        # "language"), for training and forecasting. They include the
+        # observed (substitute) days, e.g., "National Day (observed)".
+        # The days off swapped with a working day to bridge a holiday,
+        # e.g., "Day off (substituted from 05/04/2024)" on 29 Apr 2024,
+        # are other holidays. These holidays have fixed dates, so their
+        # days off are also known for future years (by the rules of the
+        # holidays package, without the bridge days).
+        "names": [
+            "New Year's Day",
+            "Reunification Day",
+            "International Labor Day",
+            "National Day",
+        ],
+        "periods": [],
+        # Tet and the Hung Kings Commemoration Day:
+        # - training (historical data): the official days off of the
+        #   holidays package, by their English names ("language"), i.e.,
+        #   Tet from "29 of Lunar New Year" or the eve to the 4th or 5th
+        #   day, and Hung Kings with its observed (substitute) day;
+        # - forecasting (future data, no official days off yet): periods
+        #   of the Vietnamese lunar calendar (lunar month, lunar day),
+        #   see utils.vietnamese_lunar_calendar: Tet (26/12 - 5/1, from
+        #   the end of the previous lunar year) and Hung Kings (10/3).
+        "language": "en_US",
+        "training_names": ["Lunar New Year", "Hung Kings"],
+        "forecasting_lunar_periods": [((12, 26), (1, 5)), ((3, 10), (3, 10))],
     },
 }
 
 
-def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
+def _get_holiday_indicators(
+    partition: pandas.DataFrame, target_use: str
+) -> pandas.DataFrame:
     """
     Get the local major and other holiday indicators of a partition.
 
@@ -753,6 +861,10 @@ def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
     ----------
     partition : pandas.DataFrame
         Partition with the "Time (UTC)" and "Entity code" columns.
+    target_use : str
+        The target use of the data: 'training' or 'forecasting'. It
+        selects the "training_names" or the "forecasting_lunar_periods"
+        of MAJOR_HOLIDAYS.
 
     Returns
     -------
@@ -786,7 +898,9 @@ def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
         years = sorted({date.year for date in local_dates})
         try:
             country_holidays = holidays.country_holidays(
-                country_code, years=years
+                country_code,
+                years=years,
+                language=MAJOR_HOLIDAYS.get(country_code, {}).get("language"),
             )
         except NotImplementedError:
             logging.warning(
@@ -796,12 +910,34 @@ def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
             continue
 
         # Get the major holidays of the country, by name and by period.
+        # FOR VNM: The "training_names" are added for training only.
         major = MAJOR_HOLIDAYS.get(country_code, {"names": [], "periods": []})
+        major_names = list(major["names"]) + major.get("unextended_names", [])
+        if target_use == "training":
+            major_names += major.get("training_names", [])
         major_dates = {
             date
             for date, name in country_holidays.items()
-            if any(major_name in name for major_name in major["names"])
+            if any(major_name in name for major_name in major_names)
         }
+
+        #Extend the named major holidays by the days before and after them
+        #(e.g., the eve and third day of LNY).
+        #Observed days are not extended, as they are substitutes and 
+        #not the actual dates of the holiday. 
+        days_before = major.get('days_before',0)
+        days_after = major.get('days_after',0)
+
+        if days_before or days_after:
+            for date, name in country_holidays.items():
+                if "observed" in name.lower() or not any(
+                    major_name in name for major_name in major['names']
+                ):
+                    continue
+                for offset in range (-days_before,days_after+1):
+                    major_dates.add(date + datetime.timedelta(days = offset))
+
+
         for year in years:
             for (start_month, start_day), (end_month, end_day) in major[
                 "periods"
@@ -812,6 +948,27 @@ def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
                         f"{year}-{end_month:02d}-{end_day:02d}",
                     ).date
                 )
+
+        # FOR VNM: Add the periods of the lunar calendar, for forecasting only. A
+        # period whose end is before its start in the lunar year (e.g.,
+        # Tet, 26/12 - 5/1) ends in the next lunar year. The lunar years
+        # around the years of the data are covered, and only the local
+        # dates of the data are flagged.
+        lunar_periods = (
+            major.get("forecasting_lunar_periods", [])
+            if target_use == "forecasting"
+            else []
+        )
+        for (start_month, start_day), (end_month, end_day) in lunar_periods:
+            end_in_next_year = (end_month, end_day) < (start_month, start_day)
+            for lunar_year in range(years[0] - 1, years[-1] + 1):
+                start = utils.vietnamese_lunar_calendar.to_gregorian(
+                    lunar_year, start_month, start_day
+                )
+                end = utils.vietnamese_lunar_calendar.to_gregorian(
+                    lunar_year + end_in_next_year, end_month, end_day
+                )
+                major_dates.update(pandas.date_range(start, end).date)
 
         # Other holidays are the public holidays that are not major.
         other_dates = set(country_holidays.keys()) - major_dates
@@ -828,6 +985,7 @@ def _get_holiday_indicators(partition: pandas.DataFrame) -> pandas.DataFrame:
 
 def _add_holiday_indicators(
     merged_dataset: dask.dataframe.DataFrame,
+    target_use: str,
 ) -> dask.dataframe.DataFrame:
     """
     Add the local major and other holiday indicators.
@@ -841,6 +999,8 @@ def _add_holiday_indicators(
     ----------
     merged_dataset : dask.dataframe.DataFrame
         Dataset with the "Time (UTC)" and "Entity code" columns.
+    target_use : str
+        The target use of the data: 'training' or 'forecasting'.
 
     Returns
     -------
@@ -852,6 +1012,7 @@ def _add_holiday_indicators(
 
     indicators = merged_dataset.map_partitions(
         _get_holiday_indicators,
+        target_use,
         meta={
             "Local major holiday indicator": "int64",
             "Local other holiday indicator": "int64",
@@ -1035,7 +1196,7 @@ def run_data_assemply(
     )
 
     # Add the local major and other holiday indicators.
-    merged_dataset = _add_holiday_indicators(merged_dataset)
+    merged_dataset = _add_holiday_indicators(merged_dataset, target_use)
 
     if target_use == "training":
         # Calculate load fraction for training data.
@@ -1047,6 +1208,11 @@ def run_data_assemply(
             (merged_dataset["Local year"] >= start_year)
             & (merged_dataset["Local year"] <= end_year)
         ]
+
+    # Sort the rows by entity and time, so that the saved files are in
+    # a fixed, readable order (the merge does not keep any order), and
+    # the row subsampling of the model is reproducible.
+    merged_dataset = merged_dataset.sort_values(["Entity code", "Time (UTC)"])
 
     # Get the assembled data folder path.
     assembled_data_folder = utils.config.read_folders_structure()[
