@@ -40,6 +40,17 @@ Description:
     local year of 2026 - 2034 is scaled to the projected production and
     reshaped to the projected average node peak load of the RUPTL
     2025-2034 provincial data (see _adjust_load_to_ruptl).
+
+    d. Malaysia
+
+    For Peninsular Malaysia and Sabah (MYS_PEN, MYS_SAB), if
+    adjust_load_to_mys_projection is true in the configuration
+    (default), the forecasted load of each complete local year of
+    2026 - 2030 is scaled to the projected energy (sales for MYS_PEN,
+    generation for MYS_SAB) and reshaped to the projected peak load of
+    tnb_malaysia (see
+    _adjust_load_to_mys_projection). From 2031, and for MYS and MYS_SAR
+    in all years, the forecast is not adjusted (default mode).
 """
 
 import logging
@@ -51,6 +62,7 @@ import pandas
 import retrievals.socio_economic_data_sources.ema_singapore as ema_singapore
 import retrievals.socio_economic_data_sources.moit_vietnam as moit_vietnam
 import retrievals.socio_economic_data_sources.pln_ruptl as pln_ruptl
+import retrievals.socio_economic_data_sources.tnb_malaysia as tnb_malaysia
 import utils.config
 import utils.ml
 import utils.time_series
@@ -60,8 +72,9 @@ import numpy as np
 
 # Define the relative difference between the annual energy of the
 # forecast and the projected generation above which an error is raised
-# for VNM and IDN (see _adjust_load_to_pdp8 and _adjust_load_to_ruptl).
-ENERGY_TOLERANCE = 0.01
+# for VNM, IDN and MYS (see _adjust_load_to_pdp8, _adjust_load_to_ruptl
+# and _adjust_load_to_mys_projection).
+ENERGY_TOLERANCE = 0.0005
 
 def _read_and_check_configuration() -> BaseModel:
     """
@@ -85,6 +98,7 @@ def _read_and_check_configuration() -> BaseModel:
         scenario_for_peak_load_sgp: Optional[str] = None
         adjust_load_to_pdp8: bool = True
         adjust_load_to_ruptl: bool = True
+        adjust_load_to_mys_projection: bool = True
 
     # Read the configuration.
     raw_config = utils.config.read_configuration(
@@ -567,6 +581,125 @@ def _adjust_load_to_ruptl(
         )            
     return output_dataset
 
+
+def _adjust_load_to_mys_projection(
+    output_dataset: pandas.DataFrame,
+    group_column: str,
+) -> pandas.DataFrame:
+    """
+    Reshape the forecasted load of Peninsular Malaysia and Sabah to their
+    projections.
+
+    For each subdivision of tnb_malaysia.get_codes() (MYS_PEN, MYS_SAB)
+    and each complete local year from tnb_malaysia.FIRST_YEAR_OF_PROJECTION
+    (2026) to tnb_malaysia.LAST_YEAR_OF_PROJECTION (2030), the forecasted
+    load is scaled to the projected energy (sales for MYS_PEN, generation
+    for MYS_SAB, see tnb_malaysia), then reshaped so that its peak is the
+    projected peak load, keeping that energy
+    (utils.time_series.reshape_to_peak):
+        load'(h) = P x (load(h) / max load) ** k
+    The order of the hours, and so the timing of the daily and weekly
+    patterns and of the peak, is kept.
+
+    The annual energy of the forecast is already the projected generation
+    when the data is assembled with the annual electricity demand per
+    capita of retrievals.annual_electricity_demand_per_capita and the
+    same SSP for the population. An error is raised if it differs by
+    more than ENERGY_TOLERANCE, because the annual electricity demand
+    per capita is also a feature of the model: a different value changes
+    the predicted shape, which rescaling the energy does not correct.
+    Within ENERGY_TOLERANCE, the load is scaled to the projected
+    generation.
+
+    MYS, MYS_SAR, the years after 2030 and partial years are not changed
+    (default mode). The load before the adjustment is kept in the column
+    "Forecast Load before peak adjustment (MW)".
+
+    Parameters
+    ----------
+    output_dataset : pandas.DataFrame
+        The output dataset, with the group column, "Local year" and
+        "Forecast Load (MW)".
+    group_column : str
+        The column of the entity codes (e.g., "Entity code").
+
+    Returns
+    -------
+    pandas.DataFrame
+        The output dataset, with the adjusted forecast load of MYS_PEN
+        and MYS_SAB.
+
+    Raises
+    ------
+    ValueError
+        If the annual energy of a year differs from the projected
+        generation by more than ENERGY_TOLERANCE.
+    """
+    is_mys = output_dataset[group_column].isin(tnb_malaysia.get_codes())
+    if not is_mys.any():
+        return output_dataset
+
+    projected_energy = tnb_malaysia.read_projected_energy()
+    peak_loads = tnb_malaysia.read_projected_peak_load()
+    _keep_load_before_adjustment(output_dataset)
+
+    keys = output_dataset.loc[is_mys, [group_column, "Local year"]].astype(
+        {"Local year": int}
+    )
+    for (code, year), index in keys.groupby(
+        [group_column, "Local year"]
+    ).groups.items():
+        if not (
+            tnb_malaysia.FIRST_YEAR_OF_PROJECTION
+            <= year
+            <= tnb_malaysia.LAST_YEAR_OF_PROJECTION
+        ):
+            continue
+
+        hours_in_year = (
+            8784 if pandas.Timestamp(year=year, month=1, day=1).is_leap_year else 8760
+        )
+        if len(index) != hours_in_year:
+            logging.warning(
+                f"{code} {year}: {len(index)} of {hours_in_year} hours in the "
+                "dataset (partial year), the load is not adjusted to the "
+                "projection."
+            )
+            continue
+
+        # Compare the annual energy of the forecast with the projected
+        # generation.
+        load = output_dataset.loc[index, "Forecast Load (MW)"]
+        energy = load.sum() / 1000
+        target_energy = projected_energy.loc[code, year]
+        if abs(energy / target_energy - 1) > ENERGY_TOLERANCE:
+            raise ValueError(
+                f"{code} {year}: the annual energy of the forecast "
+                f"({energy:,.0f} GWh) differs from the projected energy "
+                f"({target_energy:,.0f} GWh) by "
+                f"{energy / target_energy - 1:+.1%}. Check the scenario of the "
+                "annual electricity demand per capita and of the population "
+                "used when assembling the data, and assemble the data again."
+            )
+
+        # Scale the load to the projected energy, then reshape it to
+        # the projected peak load.
+        scaled_load = load * target_energy / energy
+        adjusted_load, exponent = utils.time_series.reshape_to_peak(
+            scaled_load, peak_loads.loc[code, year]
+        )
+        output_dataset.loc[index, "Forecast Load (MW)"] = adjusted_load
+        logging.info(
+            f"{code} {year}: load adjusted to the projection, peak "
+            f"{load.max():,.0f} -> {adjusted_load.max():,.0f} MW, energy "
+            f"{energy:,.0f} -> {adjusted_load.sum() / 1000:,.0f} GWh, load "
+            f"factor {load.mean() / load.max():.1%} -> "
+            f"{adjusted_load.mean() / adjusted_load.max():.1%} "
+            f"(exponent {exponent:.3f})."
+        )
+    return output_dataset
+
+
 def run_forecasting(
     model_path: str | None,
     data_path: str | None,
@@ -574,6 +707,7 @@ def run_forecasting(
     scenario_for_peak_load_sgp: str | None = None,
     adjust_load_to_pdp8: bool = True,
     adjust_load_to_ruptl: bool = True,
+    adjust_load_to_mys_projection: bool = True,
 ) -> None:
     """
     Run the model forecasting process.
@@ -598,6 +732,10 @@ def run_forecasting(
         Whether to reshape the load of the grid nodes of Indonesia to the
         production and average node peak load of the RUPTL in
         2026 - 2034.
+    adjust_load_to_mys_projection : bool, optional
+        Whether to scale the load of MYS_PEN and MYS_SAB to the projected
+        generation and reshape it to the projected peak load in
+        2026 - 2030.
 
     Raises
     ------
@@ -690,6 +828,13 @@ def run_forecasting(
             output_dataset, prepared_dataset["group"].name
         )
 
+    # Adjust the load of Peninsular Malaysia and Sabah to their
+    # projections.
+    if adjust_load_to_mys_projection:
+        output_dataset = _adjust_load_to_mys_projection(
+            output_dataset, prepared_dataset["group"].name
+        )
+
     # Save the output dataset.
     utils.ml.save_results(
         "forecasts",
@@ -717,5 +862,6 @@ if __name__ == "__main__":
         ml_config.algorithm,
         config.scenario_for_peak_load_sgp,
         config.adjust_load_to_pdp8,
-        config.adjust_load_to_ruptl
+        config.adjust_load_to_ruptl,
+        config.adjust_load_to_mys_projection,
     )
