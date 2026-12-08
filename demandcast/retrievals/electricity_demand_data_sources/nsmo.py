@@ -161,7 +161,8 @@ def conform_retrieval(df: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
 
     return df
 
-#Save the hourly load of a node as {code}.csv/.parquet in today's electricity demand folder
+#Save the measured hourly load of a node as {code}.csv/.parquet in today's electricity demand folder.
+#Missing hours are dropped and not filled, so the output only holds measured values for training.
 def export_electricity_demand(df: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
     df = df.dropna().sort_index()
 
@@ -171,93 +172,12 @@ def export_electricity_demand(df: pd.DataFrame, code: str = 'VNM') -> pd.DataFra
 
     return df
 
-#Create the df including nan months to assemble the feature data
-def fill_missing_intervals(df_conformed: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
-    start_time = df_conformed.index.min()
-    end_time = df_conformed.index.max()
-
-    print(f"Analyzing data of {code} from {start_time} to {end_time}...")
-
-    #Identify intervals present in the dataset and already have NaN values
-    pre_existing_nans = df_conformed[df_conformed['Load (MW)'].isna()].index
-
-    #Identify the perfectly continuous hourly range
-    expected_range = pd.date_range(start=start_time, end=end_time, freq='h')
-
-    #Identify intervals that are completely missing from the dataset
-    completely_missing_hours = expected_range.difference(df_conformed.index)
-
-    # 6. Find the missing timestamps by finding the difference
-    df_filled = df_conformed.reindex(expected_range)
-    df_filled.index.name = 'Time (UTC)'
-
-    print(f"\n--- Data Quality Report ---")
-    print(f"Original row count:              {len(df_conformed)}")
-    print(f"New row count:                   {len(df_filled)}")
-    print(f"Pre-existing NaN records:        {len(pre_existing_nans)}")
-    print(f"Completely missing hours added:  {len(completely_missing_hours)}")
-    print(f"Total NaN intervals in final df: {df_filled['Load (MW)'].isna().sum()}")
-    print(f"---------------------------\n")
-
-    df_filled.to_csv(rf'D:\Modelling\demandcast\demandcast\data\processing\{code}_nsmo_filled_{dt.datetime.now().strftime("%Y%m%d %H%M%S")}.csv')
-    df_filled.to_parquet(rf'D:\Modelling\demandcast\demandcast\data\processing\{code}_nsmo_filled_{dt.datetime.now().strftime("%Y%m%d %H%M%S")}.parquet')
-
-    return df_filled
-
-#Get the df with only missing intervals
-def extract_nan_load_data(df_filled: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
-    nan_load_data = df_filled[df_filled['Load (MW)'].isna()]
-
-    #Export the df to merge with feature dataset later
-    nan_load_data.to_csv(rf'D:\Modelling\demandcast\demandcast\data\processing\{code}_nan_load_data_{dt.datetime.now().strftime("%Y%m%d %H%M%S")}.csv')
-    nan_load_data.to_parquet(rf'D:\Modelling\demandcast\demandcast\data\processing\{code}_nan_load_data_{dt.datetime.now().strftime("%Y%m%d %H%M%S")}.parquet')
-
-    return nan_load_data
-
-#Merge the feature data of missing months
-#The input file path should be the assembled dataset from df_filled (Obtain the feature dataset by running forecast)
-#The input df is the nan_load_df
-#The output is the feature data of the missing months only
-
-def manual_assemble_data(file_path: str, nan_load_df: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
-    feature_df = pd.read_parquet(file_path).set_index('Time (UTC)')
-    df_missing_features = feature_df.loc[nan_load_df.index]
-    df_missing_features = df_missing_features.reset_index()
-    df_missing_features.to_parquet(rf'D:\Modelling\demandcast\demandcast\data\processing\assembled_data_for_backcast_{code.lower()}_nsmo_{dt.datetime.now().strftime("%Y%m%d")}_{dt.datetime.now().strftime("%H%M%S")}.parquet')
-    df_missing_features.to_csv(rf'D:\Modelling\demandcast\demandcast\data\processing\assembled_data_for_backcast_{code.lower()}_nsmo_{dt.datetime.now().strftime("%Y%m%d")}_{dt.datetime.now().strftime("%H%M%S")}.csv')
-    return df_missing_features
-
-#When having the feature data of the missing months, we run the forecast
-#After that, we have to merge it with the original conformed dataset.
-#The output dataset is the full continuous historical load profiles
-
-def merge_backfill_data(file_path: str, df_conformed: pd.DataFrame, code: str = 'VNM') -> pd.DataFrame:
-    backfill_df = pd.read_parquet(file_path)
-    backfill_df = backfill_df[['Time (UTC)','Forecast Load (MW)']]
-    backfill_df = backfill_df.set_index('Time (UTC)')
-    backfill_df.columns = ['Load (MW)']
-    backfill_df.index.name = 'Time (UTC)'
-
-    merged_df = pd.concat(
-        [df_conformed, backfill_df])
-    merged_df = export_electricity_demand(merged_df, code)
-    return merged_df
-
 
 if __name__ == "__main__":
-    start_date='2020-09-01'
+    start_date='2022-09-01'
     end_date='2026-08-31'
     df = convert_response_df(start_date = start_date, end_date= end_date)
 
     for code in CODES_OF_NODES:
         df_conformed=conform_retrieval(df, code)
         export_electricity_demand(df_conformed, code)
-
-        #The backcast steps need the missing intervals, the assembled feature data and the forecast results of each node
-        #df_filled = fill_missing_intervals(df_conformed, code)
-        #nan_load_data = extract_nan_load_data(df_filled, code)
-
-    #df_missing_features = manual_assemble_data(r'D:\Modelling\demandcast\demandcast\data\assembled\assembled_data_for_forecasting_20260603_150407.parquet',nan_load_data, code)
-    #print(df_missing_features)
-    #merged_df = merge_backfill_data(file_path=r'D:\Modelling\demandcast\demandcast\ml_models\results\forecasts\with_xgboost_model_20260603_150331\using_assembled_data_for_backcast_vnm_nsmo_20260603_152047\all_raw_normalized_20260603_152127.parquet',df_conformed=df_conformed, code=code)
-    #print(merged_df[merged_df['Load (MW)'].isnull()])

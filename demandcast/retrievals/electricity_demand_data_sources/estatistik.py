@@ -18,11 +18,26 @@ Description:
        interval's energy (MW * 1/6 h) in the monthly energy.
     3. Load profile of Sabah/Sarawak = share * monthly generation,
        converted back from energy per 10 minutes to MW.
+    4. The load of each local year is reshaped so that its peak is the
+       maximum demand of SESB (Sabah) or SEB (Sarawak) from
+       MyEnergyStats, keeping the annual eStatistik energy
+       (socio_economic_data_sources/myenergystats_malaysia.py,
+       utils.time_series.reshape_to_peak). For the years where the
+       maximum demand is missing (Sarawak from 2023, 0 in the source),
+       it is estimated from the load factor of the last reported years
+       (see myenergystats_malaysia.reshape_load_to_maximum_demand).
+       The reshaping keeps the annual energy, so the monthly energy can
+       differ slightly from the monthly eStatistik generation.
 
     Generation is used rather than consumption, so the profiles include
-    network losses and power plants' own use.
+    network losses and power plants' own use, like the maximum demand of
+    SESB and SEB they are reshaped to, and the GSO load of the
+    Peninsula. The consumption series also has implausible values (Sabah
+    Mar - Apr 2022: 147 and 168 GWh; Sarawak 2023: ~2,100 GWh per month
+    in the latest vintages) that the generation series does not have.
 
-    The latest GSO file of Peninsular Malaysia (MYS_PEN_gso.csv) in the
+    The latest GSO file of Peninsular Malaysia (MYS_PEN_gso.csv, already
+    reshaped to the MyEnergyStats maximum demand, see gso.py) in the
     most recent dated folder of data/electricity_demand is used, and the
     outputs are saved in that same folder.
 
@@ -54,7 +69,10 @@ import logging
 import pathlib
 import re
 
+import numpy
 import pandas
+
+from retrievals.socio_economic_data_sources import myenergystats_malaysia
 
 # Folder with the manually downloaded eStatistik workbooks.
 ESTATISTIK_FOLDER = (
@@ -75,7 +93,6 @@ PENINSULAR_LOAD_FILE_NAME = "MYS_PEN_gso.csv"
 # Use the values of a specific vintage (file "..._MM_YYYY") instead of
 # the latest one, as {(region, year): "YYYY-MM"}.
 VINTAGE_OVERRIDES = {}
-#VINTAGE_OVERRIDES = {("Sarawak", 2023): "2023-12"}
 
 SHEET_NAME = "Jadual 18.3 Sbh & Swk"
 TIME_ZONE = "Asia/Kuala_Lumpur"
@@ -309,6 +326,7 @@ def read_monthly_generation() -> pandas.DataFrame:
 
     return monthly_generation
 
+
 def find_peninsular_load_file() -> pathlib.Path:
     """
     Find the latest GSO file of Peninsular Malaysia.
@@ -442,6 +460,10 @@ def download_and_extract_data(
     # Energy per interval (MWh) = share * monthly energy; MW = MWh * 6.
     load = load_shape * monthly_generation.reindex(month).to_numpy() * 6
 
+    # Reshape the load of each year to the maximum demand, keeping the
+    # annual energy.
+    load = myenergystats_malaysia.reshape_load_to_maximum_demand(load, code)
+
     logging.info(
         f"{code}: built {len(load)} 10-minute values from "
         f"{month.min()} to {month.max()}."
@@ -488,7 +510,12 @@ def resample_to_hourly(
        are filled by linear interpolation.
     4. Rescale (Sabah and Sarawak only): each local month is scaled so
        that its hourly energy equals the monthly generation from
-       eStatistik. The Peninsula is measured data and is not rescaled.
+       eStatistik. In years reshaped to a maximum demand (see
+       download_and_extract_data), the whole year is instead scaled by
+       one factor to the annual eStatistik generation, so that the
+       reshaping is kept. The Peninsula is not rescaled (its 10-minute
+       load is the measured GSO load, only reshaped to the maximum
+       demand of TNB).
 
     The result is saved as {code}_hr_{source}.csv and .parquet in the
     same folder.
@@ -553,9 +580,19 @@ def resample_to_hourly(
         monthly_generation.index = monthly_generation.index.to_period("M")
 
         month = hourly_load.index.tz_localize(None).to_period("M")
-        hourly_energy = hourly_load.groupby(month).transform("sum")
         target_energy = monthly_generation.reindex(month).to_numpy()
-        scale = target_energy / hourly_energy.to_numpy()
+        if year in myenergystats_malaysia.read_maximum_demand().index:
+            # Reshaped year (maximum demand reported or estimated): one
+            # factor for the whole year, to the
+            # annual eStatistik generation (NaN if a month is missing).
+            annual_scale = (
+                monthly_generation.reindex(month.unique()).sum(min_count=12)
+                / hourly_load.sum()
+            )
+            scale = numpy.full(len(hourly_load), annual_scale)
+        else:
+            hourly_energy = hourly_load.groupby(month).transform("sum")
+            scale = target_energy / hourly_energy.to_numpy()
 
         if pandas.isna(scale).any():
             raise ValueError(

@@ -39,7 +39,8 @@ Description:
 
     "For Singapore, Malaysia, and Vietnam (EMBER_ONLY_CODES), the 
     historical electricity demand per capita comes only from Ember. 
-    Their subdivisions use the same national data, except Sabah and Sarawak (see 2.6)
+    Their subdivisions use the same national data, except the
+    subdivisions of Malaysia (see 2.6).
     Indonesia and its grid nodes use PLN data instead (see 2.4).
 
     2.2. Singapore
@@ -182,7 +183,17 @@ Description:
     2026 - 2045 is reshaped to the projected Pmax and Pmin of the MOIT and
     scaled to the projected generation (see _adjust_load_to_pdp8).
 
-    2.6. Malaysia (Sabah and Sarawak)
+    2.6. Malaysia (Peninsular, Sabah and Sarawak)
+
+    The historical demand of MYS_PEN is the annual final electricity
+    consumption of TNB from the "Consumption TNB" sheet of
+    MyEnergyStats_electricity_extract.xlsx
+    (socio_economic_data_sources/myenergystats_malaysia.py, sum of the
+    sectors, 1990 - 2025), divided by the historical population of the
+    subdivision. It is a consumption (sales), on the same basis as the
+    Single Buyer projected sales used from 2026. Before 1990, the
+    national value of Ember is scaled by the regional / national ratio
+    of 1990.
 
     The historical demand of MYS_SAB and MYS_SAR is the annual
     generation of eStatistik (sum of the monthly generation, complete
@@ -194,9 +205,28 @@ Description:
     capita (~12,400 kWh in 2025) is about twice the national value
     because of its energy-intensive industry and exports.
 
-    For the future, the default setting applies: the last historical
-    regional value is extrapolated with the growth rates of the IAMC
-    scenario of Malaysia. There is no regional projection.    
+    For the future (all IAMC scenarios), MYS_PEN and MYS_SAB follow the
+    projected energy of socio_economic_data_sources/tnb_malaysia.py
+    (sheets "MYS_PEN" and "MYS_SAB" of
+    Malaysia_generation_peak_by_region_projection_2026_2030.xlsx): the
+    Single Buyer projected sales for MYS_PEN (not the generation, so that
+    the load factor with the projected peak stays close to the measured
+    one), the projected generation for MYS_SAB:
+    - 2026 - 2030: the projected energy (GWh) divided by the
+      projected population of retrievals.population (harmonised with
+      the historical population, same SSP as the IAMC scenario);
+    - 2031 onwards: the value of 2030 is extrapolated with the growth
+      rates of the IAMC scenario of Malaysia (default mode).
+    In forecast.py, the forecasted load of each complete year of
+    2026 - 2030 is scaled to the projected energy and reshaped to the
+    projected peak load (see _adjust_load_to_mys_projection).
+    MYS_PEN grows by 7.6% from 2025 (TNB consumption, 133.4 TWh) to
+    2026 (Single Buyer sales, 143.5 TWh).
+
+    MYS and MYS_SAR follow the default setting: the last historical
+    value is extrapolated with the growth rates of the IAMC scenario of
+    Malaysia. There is no projection for Sarawak, and its forecast is
+    not scaled or reshaped.
 
 """
 
@@ -218,6 +248,8 @@ from retrievals.socio_economic_data_sources import (
     ema_singapore,
     eppo_thailand,
     moit_vietnam,
+    myenergystats_malaysia,
+    tnb_malaysia,
     pep_philippines,
     pln_ruptl,
     psa_philippines,
@@ -231,6 +263,10 @@ import retrievals.socio_economic_data_sources.world_bank as world_bank
 # Bank. Their subdivisions use the same national data. Indonesia uses
 # the PLN data instead (see get_historical_data_from_esdm).
 EMBER_ONLY_CODES = ["SGP", "MYS", "VNM", "THA"]
+
+# Define the subdivisions whose historical demand is the annual final
+# electricity consumption of MyEnergyStats (Peninsular Malaysia, TNB).
+MYENERGYSTATS_CONSUMPTION_CODES = ["MYS_PEN"]
 
 # Define the first year of the EMA projection used for Singapore.
 FIRST_YEAR_OF_EMA_PROJECTION = ema_singapore.FIRST_YEAR_OF_PROJECTION
@@ -669,6 +705,93 @@ def get_future_data_from_pdp8(
     )
 
 
+def uses_tnb_projection(code: str) -> bool:
+    """
+    Check if the future demand of a code comes from the projection of
+    Peninsular Malaysia and Sabah (tnb_malaysia).
+
+    Parameters
+    ----------
+    code : str
+        The code of the country or subdivision of interest.
+
+    Returns
+    -------
+    bool
+        True for MYS_PEN and MYS_SAB.
+    """
+    return code in tnb_malaysia.get_codes()
+
+
+def get_future_data_from_tnb(
+    code: str,
+    scenario: str,
+    growth_rates: pandas.DataFrame,
+    last_historical_value: float,
+    last_historical_year: int,
+) -> pandas.Series:
+    """
+    Get the future electricity demand per capita of Peninsular Malaysia
+    or Sabah from their projected energy.
+
+    The projected energy of tnb_malaysia (sales for MYS_PEN, generation
+    for MYS_SAB) is divided by the projected
+    population of retrievals.population (harmonised with the historical
+    population) from tnb_malaysia.FIRST_YEAR_OF_PROJECTION (2026) to
+    tnb_malaysia.LAST_YEAR_OF_PROJECTION (2030). Before, the last
+    historical value is extrapolated with the growth rates of the IAMC
+    scenario of Malaysia. After, the value of 2030 is extrapolated with
+    them (default mode).
+
+    Parameters
+    ----------
+    code : str
+        The code of the subdivision (MYS_PEN or MYS_SAB).
+    scenario : str
+        The IAMC scenario, e.g., SSP2-45. Its SSP is used for the
+        population.
+    growth_rates : pandas.DataFrame
+        The IIASA growth rates of electricity demand per capita.
+    last_historical_value : float
+        The last historical electricity demand per capita in kWh.
+    last_historical_year : int
+        The last historical year.
+
+    Returns
+    -------
+    pandas.Series
+        The future electricity demand per capita in kWh, with the years
+        from the year after the last historical year to 2100 as index.
+    """
+    scenario = scenario.upper()
+    population_scenario = scenario.split("-")[0]
+
+    # Get the projected energy in GWh.
+    energy = tnb_malaysia.read_projected_energy().loc[code]
+    energy = energy[energy.index > last_historical_year]
+
+    # Get the projected population, as in retrievals.population.
+    population = retrievals.population.get_future_population(
+        code,
+        energy.index.tolist(),
+        population_scenario,
+        _read_future_population(),
+    )
+
+    # Calculate the electricity demand per capita, converting GWh to
+    # kWh.
+    projected_demand_per_capita = (energy * 1e6 / population).dropna()
+
+    return _extend_with_iamc_growth_rates(
+        projected_demand_per_capita,
+        code.split("_")[0],
+        scenario,
+        growth_rates,
+        last_historical_value,
+        last_historical_year,
+    )
+
+
 def get_ema_scenarios() -> list[str]:
     """
     Get the scenarios for Singapore based on the EMA projection.
@@ -1046,7 +1169,61 @@ def get_regional_historical_data_from_estatistik(
 
     # Calculate the electricity demand per capita, converting GWh to
     # kWh.
-    return (annual_generation * 1e6 / population).dropna()   
+    return (annual_generation * 1e6 / population).dropna()
+
+def uses_myenergystats_historical_data(code: str) -> bool:
+    """
+    Check if the historical demand comes from the annual final
+    electricity consumption of MyEnergyStats.
+
+    Parameters
+    ----------
+    code : str
+        The code of the country/subdivision of interest.
+
+    Returns
+    -------
+    bool
+        True for MYS_PEN.
+    """
+    return code in MYENERGYSTATS_CONSUMPTION_CODES
+
+
+def get_regional_historical_data_from_myenergystats(
+    code: str,
+    global_historical_population: pandas.DataFrame | None = None,
+) -> pandas.Series:
+    """
+    Get the historical electricity demand per capita of Peninsular
+    Malaysia.
+
+    The annual final electricity consumption of TNB of MyEnergyStats
+    (GWh, sum of the sectors, 1990 - 2025) is divided by the historical
+    population of the subdivision.
+
+    Parameters
+    ----------
+    code : str
+        The code of the subdivision (MYS_PEN).
+    global_historical_population : pandas.DataFrame | None, optional
+        The global historical population data from the World Bank.
+
+    Returns
+    -------
+    pandas.Series
+        The historical electricity demand per capita in kWh.
+    """
+    annual_consumption = myenergystats_malaysia.read_annual_consumption(code)
+
+    # Get the population of the subdivision for the same years.
+    population = retrievals.population.get_historical_population(
+        code, annual_consumption.index.tolist(), global_historical_population
+    )
+
+    # Calculate the electricity demand per capita, converting GWh to
+    # kWh.
+    return (annual_consumption * 1e6 / population).dropna()
+
 
 def _prepend_scaled_national_data(
     regional: pandas.Series, national: pandas.Series
@@ -1325,8 +1502,12 @@ def run_data_retrieval(
         global_historical_population = world_bank.download("population")
 
     # If Sabah and Sarawak is of interest, download the population data
-    if any(uses_estatistik_historical_data(code) for code in codes):
-        global_historical_population = world_bank.download("population")    
+    if any(
+        uses_estatistik_historical_data(code)
+        or uses_myenergystats_historical_data(code)
+        for code in codes
+    ):
+        global_historical_population = world_bank.download("population")
 
     # If Indonesia or any of its grid nodes is of interest, get the
     # national PLN demand per capita and the population data.
@@ -1419,7 +1600,23 @@ def run_data_retrieval(
                     ),
                     historical_electricity_demand_per_capita,
                 )
-            )        
+            )
+        elif uses_myenergystats_historical_data(code):
+            # Divide the MyEnergyStats consumption by the population of
+            # the subdivision, and use the scaled national value before
+            # the MyEnergyStats data starts.
+            logging.info(
+                f"Using the MyEnergyStats final electricity consumption "
+                f"and the population of {code}."
+            )
+            historical_electricity_demand_per_capita = (
+                _prepend_scaled_national_data(
+                    get_regional_historical_data_from_myenergystats(
+                        code, global_historical_population
+                    ),
+                    historical_electricity_demand_per_capita,
+                )
+            )
         elif uses_pln_historical_data(code):
             # Use the HEESI on-grid generation and RUPTL of Indonesia or the grid
             # node (currently 2017 - 2025 only).
@@ -1652,6 +1849,24 @@ def run_data_retrieval(
                         last_historical_year = max(available_historical_years)
                         future_electricity_demand_per_capita = (
                             get_future_data_from_pdp8(
+                                code,
+                                future_scenario,
+                                global_future_electricity_demand_per_capita_growth_rates,
+                                historical_electricity_demand_per_capita.loc[
+                                    last_historical_year
+                                ],
+                                last_historical_year,
+                            )
+                        )
+                    elif uses_tnb_projection(code):
+                        # Calculate the future electricity demand per
+                        # capita of Peninsular Malaysia or Sabah from
+                        # the projected energy (2026 - 2030) and the
+                        # projected population, extended with the
+                        # growth rates of the IAMC scenario.
+                        last_historical_year = max(available_historical_years)
+                        future_electricity_demand_per_capita = (
+                            get_future_data_from_tnb(
                                 code,
                                 future_scenario,
                                 global_future_electricity_demand_per_capita_growth_rates,

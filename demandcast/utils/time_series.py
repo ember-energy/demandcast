@@ -371,11 +371,11 @@ def solve_exponent(shape: numpy.ndarray, load_factor: float) -> float:
     # Bisect on the logarithm of k.
     for _ in range(200):
         middle = (lower * upper) ** 0.5
-        if (shape**middle).mean() > load_factor:
+        if (shape**middle).mean() > load_factor: #trial k is too flat, raise k. The new bracket is [middle, upper]
             lower = middle
         else:
-            upper = middle
-    return (lower * upper) ** 0.5
+            upper = middle #trial k is too peaker, lower k. The new bracket is [lower,middle]
+    return (lower * upper) ** 0.5 
 
 
 def reshape_to_peak(load: pandas.Series, peak: float) -> tuple[pandas.Series, float]:
